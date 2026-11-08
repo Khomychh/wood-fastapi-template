@@ -1,0 +1,20 @@
+[project]
+name = "wood"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "ivan", email = "ivan.khomychh@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi[standard]>=0.162.2",
+    "pydantic-settings>=2.16.2",
+]
+
+[project.scripts]
+wood = "wood:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
