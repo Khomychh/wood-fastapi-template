@@ -11,6 +11,8 @@ password_hasher = PasswordHash.recommended()
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 
+_DUMMY_HASH = password_hasher.hash("dummy-password-for-timing")
+
 
 def hash_password(raw_password: str) -> str:
     return password_hasher.hash(raw_password)
@@ -23,7 +25,13 @@ def verify_password(raw_password: str, hashed_password: str) -> bool:
 def verify_and_update_password(
     raw_password: str, hashed_password: str
 ) -> tuple[bool, str | None]:
+    """Якщо параль правильний і хеш свіжий то повертає (True, None),
+    якщо пароль правильний і хеш не свіжий то повертає (True, новий хеш)"""
     return password_hasher.verify_and_update(raw_password, hashed_password)
+
+
+def verify_dummy_password(raw_password: str) -> bool:
+    return password_hasher.verify(raw_password, _DUMMY_HASH)
 
 
 def validate_password_strength(password: str) -> str:

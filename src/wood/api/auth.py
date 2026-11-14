@@ -1,10 +1,18 @@
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
 
 from wood.api.deps import SessionDep
+from wood.schemas.auth import TokenPair
 from wood.schemas.users import UserCreate, UserRead
-from wood.services.exceptions import UserAlreadyExistsError
+from wood.security.tokens import issue_tokens
+from wood.services.auth import authenticate
+from wood.services.exceptions import (
+    InactiveUserError,
+    InvalidCredentialsError,
+    UserAlreadyExistsError,
+)
 from wood.services.users import register_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -30,3 +38,30 @@ async def register(session: SessionDep, data: UserCreate):
         ) from e
 
     return user
+
+
+LOGIN_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: {"description": "Invalid email or password"},
+    403: {"description": "User is inactive"},
+}
+
+
+@router.post("/login", response_model=TokenPair, responses=LOGIN_RESPONSES)
+async def login(
+    session: SessionDep, form: Annotated[OAuth2PasswordRequestForm, Depends()]
+):
+    try:
+        user = await authenticate(session, form.username, form.password)
+    except InvalidCredentialsError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from e
+    except InactiveUserError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is inactive",
+        ) from e
+
+    return issue_tokens(user.id)

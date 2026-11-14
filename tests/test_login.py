@@ -1,0 +1,109 @@
+from datetime import UTC, datetime
+
+import pytest
+from pwdlib import PasswordHash
+from pwdlib.hashers.argon2 import Argon2Hasher
+from sqlalchemy import select
+
+from wood.models import UserModel
+from wood.security.passwords import verify_password
+from wood.security.tokens import TokenType, decode_token
+
+URL = "/auth/login"
+EMAIL = "login@example.com"
+PASSWORD = "Str0ng!pass"
+
+
+@pytest.fixture
+async def registered(client):
+    r = await client.post("/auth/register", json={"email": EMAIL, "password": PASSWORD})
+    assert r.status_code == 201
+    return r.json()
+
+
+async def login(client, username=EMAIL, password=PASSWORD):
+    return await client.post(URL, data={"username": username, "password": password})
+
+
+async def get_user(session):
+    return await session.scalar(select(UserModel).where(UserModel.email == EMAIL))
+
+
+async def test_login_success(client, registered):
+    r = await login(client)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["token_type"] == "bearer"
+    assert decode_token(body["access_token"], TokenType.ACCESS) == registered["id"]
+    assert decode_token(body["refresh_token"], TokenType.REFRESH) == registered["id"]
+
+
+async def test_login_email_case_and_whitespace_insensitive(client, registered):
+    r = await login(client, username=" Login@exaMPle.Com ")
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        pytest.param(EMAIL, "Wr0ng!pass", id="wrong-password"),
+        pytest.param("nobody@example.com", PASSWORD, id="wrong-email"),
+    ],
+)
+async def test_login_invalid_credentials(client, registered, username, password):
+    r = await login(client, username=username, password=password)
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"
+
+
+@pytest.fixture
+async def inactive(session, registered):
+    user = await get_user(session)
+    user.is_active = False
+    await session.commit()
+
+
+async def test_login_inactive_user(client, inactive):
+    r = await login(client)
+    assert r.status_code == 403
+
+
+async def test_login_inactive_user_with_wrong_password(client, inactive):
+    r = await login(client, password="Wr0ng!pass")
+    assert r.status_code == 401
+
+
+async def test_login_updates_last_login_at(client, session, registered):
+    user = await get_user(session)
+    assert user.last_login_at is None
+
+    before = datetime.now(UTC)
+    r = await login(client)
+    assert r.status_code == 200
+
+    await session.refresh(user)
+    user = await get_user(session)
+    assert before <= user.last_login_at <= datetime.now(UTC)
+
+
+async def test_login_json_body_rejected(client, registered):
+    r = await client.post(URL, json={"username": EMAIL, "password": PASSWORD})
+    assert r.status_code == 422
+
+
+async def test_login_rehashes_outdated_password(client, session, registered):
+    old_hash = PasswordHash((Argon2Hasher(time_cost=1, memory_cost=8192),)).hash(
+        PASSWORD
+    )
+    user = await get_user(session)
+    user.hashed_password = old_hash
+    await session.commit()
+
+    assert (await login(client)).status_code == 200
+
+    await session.refresh(user)
+    assert user.hashed_password != old_hash
+    assert verify_password(PASSWORD, user.hashed_password)
+
+
+# Не буду робити тести від timing attack, оскільки вони не стабільні

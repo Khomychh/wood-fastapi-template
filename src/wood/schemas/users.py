@@ -6,16 +6,20 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from wood.security.passwords import validate_password_strength
 
 
+def normalize_email(value: str) -> str:
+    return value.strip().lower()
+
+
 class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(repr=False)
 
     @field_validator("email", mode="before")
     @classmethod
-    def normalize_email(cls, value: Any) -> Any:
+    def _normalize_email(cls, value: Any) -> Any:
         """Clean and normalize email address before validation."""
         if isinstance(value, str):
-            return value.strip().lower()
+            return normalize_email(value)
         return value
 
     @field_validator("password")
