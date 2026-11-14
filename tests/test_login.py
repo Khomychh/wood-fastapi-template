@@ -5,20 +5,12 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select
 
+from tests.conftest import EMAIL, PASSWORD
 from wood.models import UserModel
 from wood.security.passwords import verify_password
 from wood.security.tokens import TokenType, decode_token
 
 URL = "/auth/login"
-EMAIL = "login@example.com"
-PASSWORD = "Str0ng!pass"
-
-
-@pytest.fixture
-async def registered(client):
-    r = await client.post("/auth/register", json={"email": EMAIL, "password": PASSWORD})
-    assert r.status_code == 201
-    return r.json()
 
 
 async def login(client, username=EMAIL, password=PASSWORD):

@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert, make_url, text
@@ -22,6 +23,8 @@ TEST_DATABASE_URL = _main_url.set(database=f"{_main_url.database}_test")
 assert TEST_DATABASE_URL.database.endswith("_test")
 
 SEEDED = {"user_groups"}
+EMAIL = "login@example.com"
+PASSWORD = "Str0ng!pass"
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -65,3 +68,17 @@ async def client(session_factory) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def registered(client):
+    r = await client.post("/auth/register", json={"email": EMAIL, "password": PASSWORD})
+    assert r.status_code == 201
+    return r.json()
+
+
+@pytest.fixture
+async def auth_headers(client, registered) -> dict[str, str]:
+    r = await client.post("/auth/login", data={"username": EMAIL, "password": PASSWORD})
+    assert r.status_code == 200
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}

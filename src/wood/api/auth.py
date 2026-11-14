@@ -18,7 +18,7 @@ from wood.services.users import register_user
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 REGISTER_RESPONSES: dict[int | str, dict[str, Any]] = {
-    409: {"description": "User with this email already exists"},
+    status.HTTP_409_CONFLICT: {"description": "User with this email already exists"},
 }
 
 
@@ -41,8 +41,8 @@ async def register(session: SessionDep, data: UserCreate):
 
 
 LOGIN_RESPONSES: dict[int | str, dict[str, Any]] = {
-    401: {"description": "Invalid email or password"},
-    403: {"description": "User is inactive"},
+    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
+    status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
 }
 
 
