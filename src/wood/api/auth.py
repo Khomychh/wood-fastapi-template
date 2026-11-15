@@ -4,9 +4,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from wood.api.deps import SessionDep
-from wood.schemas.auth import TokenPair
+from wood.models import UserModel
+from wood.schemas.auth import RefreshRequest, TokenPair
 from wood.schemas.users import UserCreate, UserRead
-from wood.security.tokens import issue_tokens
+from wood.security.tokens import (
+    InvalidTokenError,
+    TokenType,
+    decode_token,
+    issue_tokens,
+)
 from wood.services.auth import authenticate
 from wood.services.exceptions import (
     InactiveUserError,
@@ -63,5 +69,37 @@ async def login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is inactive",
         ) from e
+
+    return issue_tokens(user.id)
+
+
+REFRESH_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid refresh token"},
+    status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
+}
+
+
+@router.post("/refresh", response_model=TokenPair, responses=REFRESH_RESPONSES)
+async def refresh(session: SessionDep, data: RefreshRequest):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid refresh token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+    try:
+        user_id = decode_token(data.refresh_token, TokenType.REFRESH)
+    except InvalidTokenError as e:
+        raise credentials_exception from e
+
+    user = await session.get(UserModel, user_id)
+    if user is None:
+        raise credentials_exception
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is inactive",
+        )
 
     return issue_tokens(user.id)
