@@ -1,11 +1,15 @@
 import enum
 from datetime import date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Date, DateTime, Enum, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from wood.db import Base
 from wood.models.mixins import TimestampMixin
+
+if TYPE_CHECKING:
+    from wood.models.oauth import OAuthAccountModel
 
 
 class UserGroupEnum(enum.StrEnum):
@@ -47,7 +51,13 @@ class UserModel(TimestampMixin, Base):
     email: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
     )
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    hashed_password: Mapped[str | None] = mapped_column(String(255))
+    oauth_accounts: Mapped[list[OAuthAccountModel]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise",
+    )
 
     is_active: Mapped[bool] = mapped_column(default=True, server_default="true")
     is_verified: Mapped[bool] = mapped_column(default=False, server_default="false")
