@@ -16,7 +16,7 @@ async def authenticate(session: AsyncSession, email: str, password: str) -> User
     stmt = select(UserModel).where(UserModel.email == email)
     user = await session.scalar(stmt)
 
-    if user is None:
+    if user is None or user.hashed_password is None:
         await asyncio.to_thread(verify_dummy_password, password)
         raise InvalidCredentialsError
 

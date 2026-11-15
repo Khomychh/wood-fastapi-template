@@ -98,4 +98,40 @@ async def test_login_rehashes_outdated_password(client, session, registered):
     assert verify_password(PASSWORD, user.hashed_password)
 
 
-# Не буду робити тести від timing attack, оскільки вони не стабільні
+@pytest.fixture
+async def oauth_only(session, registered):
+    """Користувач, який зареєструвався через OAuth і пароля немає"""
+    user = await get_user(session)
+    user.hashed_password = None
+    await session.commit()
+
+
+async def test_login_oauth_only_user(client, oauth_only):
+    r = await login(client)
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"
+    assert r.json()["detail"] == "Invalid email or password"
+
+
+async def test_login_oauth_only_inactive_user(client, session, oauth_only):
+    user = await get_user(session)
+    user.is_active = False
+    await session.commit()
+
+    r = await login(client)
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"
+
+
+async def test_login_oauth_only_user_runs_dummy_hash(client, oauth_only, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "wood.services.auth.verify_dummy_password",
+        lambda password: calls.append(password),
+    )
+
+    await login(client)
+    assert calls == [PASSWORD]
+
+
+# Не буду робити тести від timing attack, бо вони не стабільні, і залежать від машини
