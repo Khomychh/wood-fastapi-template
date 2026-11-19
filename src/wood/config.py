@@ -13,5 +13,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
+    GOOGLE_CLIENT_ID: str | None = None
+
 
 settings = Settings()
