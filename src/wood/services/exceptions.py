@@ -8,3 +8,7 @@ class InvalidCredentialsError(Exception):
 
 class InactiveUserError(Exception):
     pass
+
+
+class EmailNotVerifiedError(Exception):
+    pass
