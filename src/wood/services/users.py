@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from wood.models import UserGroupModel, UserModel
 from wood.models.users import UserGroupEnum
 from wood.schemas.users import UserCreate
-from wood.security.passwords import hash_password
-from wood.services.exceptions import UserAlreadyExistsError
+from wood.security.passwords import hash_password, verify_password
+from wood.services.exceptions import InvalidCredentialsError, UserAlreadyExistsError
 
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
@@ -30,3 +30,22 @@ async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
         raise UserAlreadyExistsError(data.email) from e
 
     return user
+
+
+async def change_password(
+    session: AsyncSession,
+    user: UserModel,
+    current_password: str | None,
+    new_password: str,
+) -> None:
+    if user.hashed_password is not None:
+        if current_password is None:
+            raise InvalidCredentialsError
+        ok = await asyncio.to_thread(
+            verify_password, current_password, user.hashed_password
+        )
+        if not ok:
+            raise InvalidCredentialsError
+
+    user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    await session.commit()

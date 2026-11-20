@@ -28,6 +28,16 @@ class UserCreate(BaseModel):
         return validate_password_strength(value)
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str | None = Field(default=None, repr=False)
+    new_password: str = Field(repr=False)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
