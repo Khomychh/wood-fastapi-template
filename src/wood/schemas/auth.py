@@ -9,3 +9,7 @@ class TokenPair(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+
+class OAuthLoginRequest(BaseModel):
+    token: str

@@ -3,18 +3,20 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 
-from wood.api.deps import SessionDep
+from wood.api.deps import OAuthProviderDep, SessionDep
 from wood.models import UserModel
-from wood.schemas.auth import RefreshRequest, TokenPair
+from wood.schemas.auth import OAuthLoginRequest, RefreshRequest, TokenPair
 from wood.schemas.users import UserCreate, UserRead
+from wood.security.oauth.base import OAuthError
 from wood.security.tokens import (
     InvalidTokenError,
     TokenType,
     decode_token,
     issue_tokens,
 )
-from wood.services.auth import authenticate
+from wood.services.auth import authenticate, get_or_create_oauth_user
 from wood.services.exceptions import (
+    EmailNotVerifiedError,
     InactiveUserError,
     InvalidCredentialsError,
     UserAlreadyExistsError,
@@ -101,5 +103,42 @@ async def refresh(session: SessionDep, data: RefreshRequest):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is inactive",
         )
+
+    return issue_tokens(user.id)
+
+
+OAUTH_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid OAuth token"},
+    status.HTTP_403_FORBIDDEN: {
+        "description": "Email is not verified or user is inactive"
+    },
+    status.HTTP_404_NOT_FOUND: {"description": "Unknown OAuth provider"},
+}
+
+
+@router.post("/oauth/{provider}", response_model=TokenPair, responses=OAUTH_RESPONSES)
+async def oauth_login(
+    session: SessionDep,
+    oauth_provider: OAuthProviderDep,
+    data: OAuthLoginRequest,
+):
+    try:
+        info = await oauth_provider.get_user_info(data.token)
+        user = await get_or_create_oauth_user(session, info)
+    except OAuthError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid OAuth token",
+        ) from e
+    except EmailNotVerifiedError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email is not verified",
+        ) from e
+    except InactiveUserError as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is inactive",
+        ) from e
 
     return issue_tokens(user.id)
