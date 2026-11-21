@@ -26,8 +26,9 @@ async def test_login_success(client, registered):
     assert r.status_code == 200
     body = r.json()
     assert body["token_type"] == "bearer"
-    assert decode_token(body["access_token"], TokenType.ACCESS) == registered["id"]
-    assert decode_token(body["refresh_token"], TokenType.REFRESH) == registered["id"]
+    access_claims = decode_token(body["access_token"], TokenType.ACCESS)
+    refresh_claims = decode_token(body["refresh_token"], TokenType.REFRESH)
+    assert access_claims.user_id == refresh_claims.user_id == registered["id"]
 
 
 async def test_login_email_case_and_whitespace_insensitive(client, registered):

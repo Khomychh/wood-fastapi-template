@@ -55,8 +55,8 @@ async def test_creates_user_returns_tokens(client, session, fake_provider):
 
     user = await session.scalar(select(UserModel).where(UserModel.email == EMAIL))
     assert user is not None
-    assert decode_token(body["access_token"], TokenType.ACCESS) == user.id
-    assert decode_token(body["refresh_token"], TokenType.REFRESH) == user.id
+    assert decode_token(body["access_token"], TokenType.ACCESS).user_id == user.id
+    assert decode_token(body["refresh_token"], TokenType.REFRESH).user_id == user.id
     assert await count(session, OAuthAccountModel) == 1
 
 

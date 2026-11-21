@@ -33,8 +33,9 @@ async def test_refresh_success(client, registered, tokens):
     assert r.status_code == 200
     body = r.json()
     assert body["token_type"] == "bearer"
-    assert decode_token(body["access_token"], TokenType.ACCESS) == registered["id"]
-    assert decode_token(body["refresh_token"], TokenType.REFRESH) == registered["id"]
+    access_claims = decode_token(body["access_token"], TokenType.ACCESS)
+    refresh_claims = decode_token(body["refresh_token"], TokenType.REFRESH)
+    assert access_claims.user_id == refresh_claims.user_id == registered["id"]
 
 
 async def test_new_access_token_works(client, registered, tokens):
@@ -75,7 +76,9 @@ async def test_new_refresh_token_can_be_used_again(client, tokens):
         pytest.param(
             lambda uid: _encode(uid, sub="abc", type=REFRESH), id="non-numeric-sub"
         ),
-        pytest.param(lambda uid: create_refresh_token(uid + 1000), id="unknown-user"),
+        pytest.param(
+            lambda uid: create_refresh_token(uid + 1000)[0], id="unknown-user"
+        ),
     ],
 )
 async def test_refresh_invalid_token(client, registered, make_token):

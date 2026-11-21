@@ -11,7 +11,6 @@ from wood.security.tokens import (
     create_access_token,
     create_refresh_token,
     decode_token,
-    issue_tokens,
 )
 
 
@@ -36,15 +35,16 @@ def _valid_payload(**overrides) -> dict:
 
 def test_helper_payload_is_accepted():
     """Функція перевіряє, що функція _valid_payload повертає валідний payload"""
-    assert decode_token(_encode(_valid_payload()), TokenType.ACCESS) == 19
+    assert decode_token(_encode(_valid_payload()), TokenType.ACCESS).user_id == 19
 
 
 def test_access_token_roundtrip():
-    assert decode_token(create_access_token(19), TokenType.ACCESS) == 19
+    assert decode_token(create_access_token(19), TokenType.ACCESS).user_id == 19
 
 
 def test_refresh_token_roundtrip():
-    assert decode_token(create_refresh_token(19), TokenType.REFRESH) == 19
+    token, claims = create_refresh_token(19)
+    assert decode_token(token, TokenType.REFRESH) == claims
 
 
 def test_access_token_rejected_as_refresh():
@@ -54,14 +54,7 @@ def test_access_token_rejected_as_refresh():
 
 def test_refresh_token_rejected_as_access():
     with pytest.raises(InvalidTokenError):
-        decode_token(create_refresh_token(19), TokenType.ACCESS)
-
-
-def test_issue_tokens_returns_access_and_refresh():
-    pair = issue_tokens(19)
-    assert decode_token(pair.access_token, TokenType.ACCESS) == 19
-    assert decode_token(pair.refresh_token, TokenType.REFRESH) == 19
-    assert pair.token_type == "bearer"
+        decode_token(create_refresh_token(19)[0], TokenType.ACCESS)
 
 
 def test_expired_token_rejected():

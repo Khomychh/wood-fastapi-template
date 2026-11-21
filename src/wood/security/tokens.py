@@ -1,11 +1,11 @@
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 import jwt
 
 from wood.config import settings
-from wood.schemas.auth import TokenPair
 
 ALGORITHM = "HS256"
 
@@ -19,35 +19,51 @@ class InvalidTokenError(Exception):
     pass
 
 
-def _create_token(user_id: int, token_type: TokenType, expires_delta: timedelta) -> str:
-    now = datetime.now(UTC)
+@dataclass(frozen=True, slots=True)
+class TokenClaims:
+    user_id: int
+    jti: str
+    expires_at: datetime
+
+
+def _create_token(
+    user_id: int, token_type: TokenType, expires_delta: timedelta
+) -> tuple[str, TokenClaims]:
+    now = datetime.now(UTC).replace(microsecond=0)
+    claims = TokenClaims(
+        user_id=user_id,
+        jti=uuid.uuid4().hex,
+        expires_at=now + expires_delta,
+    )
     payload = {
         "sub": str(user_id),
         "type": token_type.value,
         "iat": now,
-        "exp": now + expires_delta,
-        "jti": uuid.uuid4().hex,
+        "exp": claims.expires_at,
+        "jti": claims.jti,
     }
-    return jwt.encode(
+    token = jwt.encode(
         payload, settings.SECRET_KEY.get_secret_value(), algorithm=ALGORITHM
     )
+    return token, claims
 
 
 def create_access_token(user_id: int) -> str:
-    return _create_token(
+    token, _ = _create_token(
         user_id,
         TokenType.ACCESS,
         timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+    return token
 
 
-def create_refresh_token(user_id: int) -> str:
+def create_refresh_token(user_id: int) -> tuple[str, TokenClaims]:
     return _create_token(
         user_id, TokenType.REFRESH, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     )
 
 
-def decode_token(token: str, expected_type: TokenType) -> int:
+def decode_token(token: str, expected_type: TokenType) -> TokenClaims:
     try:
         payload = jwt.decode(
             token,
@@ -65,12 +81,10 @@ def decode_token(token: str, expected_type: TokenType) -> int:
         )
         if payload.get("type") != expected_type.value:
             raise InvalidTokenError("Invalid token type")
-        return int(payload.get("sub"))
+        return TokenClaims(
+            user_id=int(payload.get("sub")),
+            jti=payload.get("jti"),
+            expires_at=datetime.fromtimestamp(payload.get("exp"), UTC),
+        )
     except (jwt.PyJWTError, ValueError) as e:
         raise InvalidTokenError("Invalid token") from e
-
-
-def issue_tokens(user_id: int) -> TokenPair:
-    access_token = create_access_token(user_id)
-    refresh_token = create_refresh_token(user_id)
-    return TokenPair(access_token=access_token, refresh_token=refresh_token)

@@ -12,7 +12,6 @@ from wood.security.tokens import (
     InvalidTokenError,
     TokenType,
     decode_token,
-    issue_tokens,
 )
 from wood.services.auth import authenticate, get_or_create_oauth_user
 from wood.services.exceptions import (
@@ -21,6 +20,7 @@ from wood.services.exceptions import (
     InvalidCredentialsError,
     UserAlreadyExistsError,
 )
+from wood.services.tokens import issue_tokens
 from wood.services.users import register_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -72,7 +72,7 @@ async def login(
             detail="User is inactive",
         ) from e
 
-    return issue_tokens(user.id)
+    return await issue_tokens(session, user.id)
 
 
 REFRESH_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -90,11 +90,11 @@ async def refresh(session: SessionDep, data: RefreshRequest):
     )
 
     try:
-        user_id = decode_token(data.refresh_token, TokenType.REFRESH)
+        claims = decode_token(data.refresh_token, TokenType.REFRESH)
     except InvalidTokenError as e:
         raise credentials_exception from e
 
-    user = await session.get(UserModel, user_id)
+    user = await session.get(UserModel, claims.user_id)
     if user is None:
         raise credentials_exception
 
@@ -104,7 +104,7 @@ async def refresh(session: SessionDep, data: RefreshRequest):
             detail="User is inactive",
         )
 
-    return issue_tokens(user.id)
+    return await issue_tokens(session, user.id)
 
 
 OAUTH_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -141,4 +141,4 @@ async def oauth_login(
             detail="User is inactive",
         ) from e
 
-    return issue_tokens(user.id)
+    return await issue_tokens(session, user.id)

@@ -78,7 +78,9 @@ async def test_me_wrong_authorization_scheme(client, registered, authorization):
     [
         pytest.param(lambda uid: "garbage", id="garbage"),
         pytest.param(lambda uid: "a.b.c", id="three-garbage-segments"),
-        pytest.param(create_refresh_token, id="refresh-instead-of-access"),
+        pytest.param(
+            lambda uid: create_refresh_token(uid)[0], id="refresh-instead-of-access"
+        ),
         pytest.param(
             lambda uid: _encode(
                 uid,

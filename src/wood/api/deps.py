@@ -38,11 +38,11 @@ async def get_current_user(
     )
 
     try:
-        user_id = decode_token(token, TokenType.ACCESS)
+        claims = decode_token(token, TokenType.ACCESS)
     except InvalidTokenError as e:
         raise credentials_exception from e
 
-    user = await session.get(UserModel, user_id)
+    user = await session.get(UserModel, claims.user_id)
     if user is None:
         raise credentials_exception
 
