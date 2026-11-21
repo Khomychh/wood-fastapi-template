@@ -1,12 +1,22 @@
 import pytest
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, count, get_refresh_tokens, make_user
+from tests.helpers import (
+    EMAIL,
+    count,
+    encode_token,
+    get_refresh_tokens,
+    make_user,
+)
 from wood.auth.exceptions import EmailNotVerifiedError, InactiveUserError
 from wood.auth.models import OAuthAccountModel
 from wood.auth.oauth.base import OAuthUserInfo
-from wood.auth.service import get_or_create_oauth_user, issue_tokens
-from wood.auth.tokens import TokenType, decode_token
+from wood.auth.service import (
+    get_or_create_oauth_user,
+    issue_tokens,
+    rotate_refresh_token,
+)
+from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.users.models import UserGroupEnum, UserModel
 
 PROVIDER = "google"
@@ -193,3 +203,46 @@ async def test_each_issue_creates_new_row(session):
 
     first, second = await get_refresh_tokens(session)
     assert first.jti != second.jti
+
+
+# rotate_refresh_token
+
+
+async def test_rotate_revokes_old_token(session):
+    user = await make_user(session)
+    old = await issue_tokens(session, user.id)
+
+    new = await rotate_refresh_token(session, old.refresh_token)
+
+    old_row, new_row = await get_refresh_tokens(session)
+    assert old_row.revoked_at is not None
+    assert new_row.revoked_at is None
+    assert new_row.jti == decode_token(new.refresh_token, TokenType.REFRESH).jti
+
+
+async def test_reuse_revokes_all_tokens_of_this_user_only(session):
+    user = await make_user(session)
+    other = await make_user(session, email="other@example.com")
+    stolen = await issue_tokens(session, user.id)
+    await issue_tokens(session, user.id)  # вхід з іншого пристрою
+    await issue_tokens(session, other.id)
+    await rotate_refresh_token(session, stolen.refresh_token)
+
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, stolen.refresh_token)
+
+    rows = await get_refresh_tokens(session)
+    assert all(r.revoked_at is not None for r in rows if r.user_id == user.id)
+    assert all(r.revoked_at is None for r in rows if r.user_id == other.id)
+
+
+async def test_jti_of_other_user_rejected(session):
+    """Токен з чужим jti можна підробити лише з нашим SECRET_KEY, але перевіряємо й це"""
+    user = await make_user(session)
+    other = await make_user(session, email="other@example.com")
+    pair = await issue_tokens(session, other.id)
+    jti = decode_token(pair.refresh_token, TokenType.REFRESH).jti
+
+    forged = encode_token(user.id, type=TokenType.REFRESH.value, jti=jti)
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, forged)

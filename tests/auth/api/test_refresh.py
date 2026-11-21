@@ -44,6 +44,22 @@ async def test_refresh_success(client, registered, tokens):
     assert access_claims.user_id == refresh_claims.user_id == registered["id"]
 
 
+async def test_old_refresh_token_rejected_after_rotation(client, tokens):
+    r = await refresh(client, tokens["refresh_token"])
+    assert r.status_code == 200
+
+    assert_unauthorized(await refresh(client, tokens["refresh_token"]))
+
+
+async def test_reused_refresh_token_revokes_new_one(client, tokens):
+    """Хтось використав старий токен — вважаємо, що його вкрали.
+    Новий токен, виданий при ротації, теж перестає працювати."""
+    new = (await refresh(client, tokens["refresh_token"])).json()
+
+    assert_unauthorized(await refresh(client, tokens["refresh_token"]))
+    assert_unauthorized(await refresh(client, new["refresh_token"]))
+
+
 async def test_refresh_stores_new_refresh_token(client, session, tokens):
     r = await refresh(client, tokens["refresh_token"])
     assert r.status_code == 200
@@ -94,6 +110,7 @@ async def test_new_refresh_token_can_be_used_again(client, tokens):
         pytest.param(
             lambda uid: create_refresh_token(uid + 1000)[0], id="unknown-user"
         ),
+        pytest.param(lambda uid: create_refresh_token(uid)[0], id="not-in-db"),
     ],
 )
 async def test_refresh_invalid_token(client, registered, make_token):

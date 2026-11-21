@@ -1,7 +1,7 @@
 import asyncio
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,13 @@ from wood.auth.passwords import (
     verify_password,
 )
 from wood.auth.schemas import TokenPair, UserCreate
-from wood.auth.tokens import create_access_token, create_refresh_token
+from wood.auth.tokens import (
+    InvalidTokenError,
+    TokenType,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+)
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -160,3 +166,44 @@ async def issue_tokens(session: AsyncSession, user_id: int) -> TokenPair:
 
     access_token = create_access_token(user_id)
     return TokenPair(access_token=access_token, refresh_token=refresh_token)
+
+
+async def rotate_refresh_token(session: AsyncSession, refresh_token: str) -> TokenPair:
+    """Обмінює refresh-токен на нову пару токенів, а старий відкликає.
+
+    Якщо прийшов уже відкликаний токен, відкликаємо всі refresh-токени користувача, і свім доведеться увійти знову.
+    """
+    claims = decode_token(refresh_token, TokenType.REFRESH)
+    # FOR UPDATE: два одночасні запити з тим самим токеном виконуються по черзі
+    # тож другий побачить, що токен уже відкликано
+    stmt = (
+        select(RefreshTokenModel)
+        .where(RefreshTokenModel.jti == claims.jti)
+        .with_for_update()
+    )
+    stored = await session.scalar(stmt)
+    if stored is None or stored.user_id != claims.user_id:
+        raise InvalidTokenError("Unknown refresh token")
+
+    if stored.revoked_at is not None:
+        await _revoke_all_refresh_tokens(session, stored.user_id)
+        await session.commit()
+        raise InvalidTokenError("Refresh token reuse detected")
+
+    user = await session.get_one(UserModel, stored.user_id)
+    if not user.is_active:
+        raise InactiveUserError
+
+    stored.revoked_at = datetime.now(UTC)
+    return await issue_tokens(session, stored.user_id)
+
+
+async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
+    await session.execute(
+        update(RefreshTokenModel)
+        .where(
+            RefreshTokenModel.user_id == user_id,
+            RefreshTokenModel.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )

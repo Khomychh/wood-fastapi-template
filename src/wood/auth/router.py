@@ -1,4 +1,4 @@
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
@@ -17,28 +17,25 @@ from wood.auth.service import (
     get_or_create_oauth_user,
     issue_tokens,
     register_user,
+    rotate_refresh_token,
 )
-from wood.auth.tokens import (
-    InvalidTokenError,
-    TokenType,
-    decode_token,
-)
+from wood.auth.tokens import InvalidTokenError
 from wood.core.dependencies import SessionDep
-from wood.users.models import UserModel
 from wood.users.schemas import UserRead
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-REGISTER_RESPONSES: dict[int | str, dict[str, Any]] = {
-    status.HTTP_409_CONFLICT: {"description": "User with this email already exists"},
-}
 
-
+# noinspection PyTypeChecker
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
     response_model=UserRead,
-    responses=REGISTER_RESPONSES,
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "description": "User with this email already exists"
+        },
+    },
 )
 async def register(session: SessionDep, data: UserCreate):
     try:
@@ -52,13 +49,15 @@ async def register(session: SessionDep, data: UserCreate):
     return user
 
 
-LOGIN_RESPONSES: dict[int | str, dict[str, Any]] = {
-    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
-    status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
-}
-
-
-@router.post("/login", response_model=TokenPair, responses=LOGIN_RESPONSES)
+# noinspection PyTypeChecker
+@router.post(
+    "/login",
+    response_model=TokenPair,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
+        status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
+    },
+)
 async def login(
     session: SessionDep, form: Annotated[OAuth2PasswordRequestForm, Depends()]
 ):
@@ -79,48 +78,43 @@ async def login(
     return await issue_tokens(session, user.id)
 
 
-REFRESH_RESPONSES: dict[int | str, dict[str, Any]] = {
-    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid refresh token"},
-    status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
-}
-
-
-@router.post("/refresh", response_model=TokenPair, responses=REFRESH_RESPONSES)
+# noinspection PyTypeChecker
+@router.post(
+    "/refresh",
+    response_model=TokenPair,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid refresh token"},
+        status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
+    },
+)
 async def refresh(session: SessionDep, data: RefreshRequest):
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid refresh token",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
     try:
-        claims = decode_token(data.refresh_token, TokenType.REFRESH)
+        return await rotate_refresh_token(session, data.refresh_token)
     except InvalidTokenError as e:
-        raise credentials_exception from e
-
-    user = await session.get(UserModel, claims.user_id)
-    if user is None:
-        raise credentials_exception
-
-    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from e
+    except InactiveUserError as e:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User is inactive",
-        )
-
-    return await issue_tokens(session, user.id)
+        ) from e
 
 
-OAUTH_RESPONSES: dict[int | str, dict[str, Any]] = {
-    status.HTTP_401_UNAUTHORIZED: {"description": "Invalid OAuth token"},
-    status.HTTP_403_FORBIDDEN: {
-        "description": "Email is not verified or user is inactive"
+# noinspection PyTypeChecker
+@router.post(
+    "/oauth/{provider}",
+    response_model=TokenPair,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid OAuth token"},
+        status.HTTP_403_FORBIDDEN: {
+            "description": "Email is not verified or user is inactive"
+        },
+        status.HTTP_404_NOT_FOUND: {"description": "Unknown OAuth provider"},
     },
-    status.HTTP_404_NOT_FOUND: {"description": "Unknown OAuth provider"},
-}
-
-
-@router.post("/oauth/{provider}", response_model=TokenPair, responses=OAUTH_RESPONSES)
+)
 async def oauth_login(
     session: SessionDep,
     oauth_provider: OAuthProviderDep,
