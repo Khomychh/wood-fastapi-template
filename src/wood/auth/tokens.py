@@ -27,13 +27,20 @@ class TokenClaims:
 
 
 def _create_token(
-    user_id: int, token_type: TokenType, expires_delta: timedelta
+    user_id: int,
+    token_type: TokenType,
+    expires_delta: timedelta,
+    not_after: datetime | None = None,
 ) -> tuple[str, TokenClaims]:
     now = datetime.now(UTC).replace(microsecond=0)
+    expires_at = now + expires_delta
+    if not_after is not None:
+        # Токен не може жити довше за сесію
+        expires_at = min(expires_at, not_after.replace(microsecond=0))
     claims = TokenClaims(
         user_id=user_id,
         jti=uuid.uuid4().hex,
-        expires_at=now + expires_delta,
+        expires_at=expires_at,
     )
     payload = {
         "sub": str(user_id),
@@ -57,9 +64,14 @@ def create_access_token(user_id: int) -> str:
     return token
 
 
-def create_refresh_token(user_id: int) -> tuple[str, TokenClaims]:
+def create_refresh_token(
+    user_id: int, not_after: datetime | None = None
+) -> tuple[str, TokenClaims]:
     return _create_token(
-        user_id, TokenType.REFRESH, timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        user_id,
+        TokenType.REFRESH,
+        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        not_after=not_after,
     )
 
 

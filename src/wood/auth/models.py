@@ -45,6 +45,7 @@ class RefreshTokenModel(TimestampMixin, Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    session_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     def __repr__(self) -> str:
         return f"<RefreshTokenModel(id={self.id}, user_id={self.user_id}, revoked_at={self.revoked_at})>"

@@ -16,8 +16,12 @@ def google(user: UserModel, sub: str = "google-sub-1") -> OAuthAccountModel:
 
 
 def refresh_token(user: UserModel, jti: str = JTI) -> RefreshTokenModel:
+    now = datetime.now(UTC)
     return RefreshTokenModel(
-        jti=jti, user_id=user.id, expires_at=datetime.now(UTC) + timedelta(days=30)
+        jti=jti,
+        user_id=user.id,
+        expires_at=now + timedelta(days=30),
+        session_started_at=now,
     )
 
 

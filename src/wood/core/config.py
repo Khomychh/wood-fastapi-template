@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     SECRET_KEY: SecretStr
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    REFRESH_SESSION_MAX_DAYS: int = 90  # Абсолютна межа сесії
 
     GOOGLE_CLIENT_ID: str | None = None
 

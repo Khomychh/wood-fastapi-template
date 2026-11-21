@@ -93,3 +93,19 @@ def test_garbage_token_rejected(token: str):
 def test_non_numeric_sub_rejected():
     with pytest.raises(InvalidTokenError):
         decode_token(_encode(_valid_payload(sub="abc")), TokenType.ACCESS)
+
+
+def test_refresh_token_expiry_capped_by_not_after():
+    not_after = datetime.now(UTC) + timedelta(days=1)
+    token, claims = create_refresh_token(19, not_after=not_after)
+    assert claims.expires_at == not_after.replace(microsecond=0)
+    assert decode_token(token, TokenType.REFRESH) == claims
+
+
+def test_later_not_after_does_not_extend_refresh_token():
+    before = datetime.now(UTC)
+    _, claims = create_refresh_token(19, not_after=before + timedelta(days=365))
+
+    assert claims.expires_at <= datetime.now(UTC) + timedelta(
+        days=settings.REFRESH_TOKEN_EXPIRE_DAYS
+    )

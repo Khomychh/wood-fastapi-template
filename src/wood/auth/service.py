@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -27,6 +27,7 @@ from wood.auth.tokens import (
     create_refresh_token,
     decode_token,
 )
+from wood.core.config import settings
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -156,11 +157,25 @@ async def get_or_create_oauth_user(
     return user
 
 
-async def issue_tokens(session: AsyncSession, user_id: int) -> TokenPair:
-    """Видає пару токенів і зберігає jti refresh-токена в БД."""
-    refresh_token, claims = create_refresh_token(user_id)
+async def issue_tokens(
+    session: AsyncSession, user_id: int, session_started_at: datetime | None = None
+) -> TokenPair:
+    """Видає пару токенів і зберігає jti refresh-токена в БД.
+
+    session_started_at=None означає новий вхід, тобто нову сесію
+    """
+    if session_started_at is None:
+        session_started_at = datetime.now(UTC)
+    refresh_token, claims = create_refresh_token(
+        user_id, not_after=_session_deadline(session_started_at)
+    )
     session.add(
-        RefreshTokenModel(jti=claims.jti, user_id=user_id, expires_at=claims.expires_at)
+        RefreshTokenModel(
+            jti=claims.jti,
+            user_id=user_id,
+            expires_at=claims.expires_at,
+            session_started_at=session_started_at,
+        )
     )
     await session.commit()
 
@@ -190,12 +205,15 @@ async def rotate_refresh_token(session: AsyncSession, refresh_token: str) -> Tok
         await session.commit()
         raise InvalidTokenError("Refresh token reuse detected")
 
+    if datetime.now(UTC) >= _session_deadline(stored.session_started_at):
+        raise InvalidTokenError("Session expired")
+
     user = await session.get_one(UserModel, stored.user_id)
     if not user.is_active:
         raise InactiveUserError
 
     stored.revoked_at = datetime.now(UTC)
-    return await issue_tokens(session, stored.user_id)
+    return await issue_tokens(session, stored.user_id, stored.session_started_at)
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
@@ -207,3 +225,8 @@ async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> Non
         )
         .values(revoked_at=datetime.now(UTC))
     )
+
+
+def _session_deadline(session_started_at: datetime) -> datetime:
+    """Момент, після якого сесію не можна продовжити"""
+    return session_started_at + timedelta(days=settings.REFRESH_SESSION_MAX_DAYS)

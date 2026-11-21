@@ -1,5 +1,7 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from tests.helpers import (
     EMAIL,
@@ -9,7 +11,7 @@ from tests.helpers import (
     make_user,
 )
 from wood.auth.exceptions import EmailNotVerifiedError, InactiveUserError
-from wood.auth.models import OAuthAccountModel
+from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.service import (
     get_or_create_oauth_user,
@@ -17,6 +19,7 @@ from wood.auth.service import (
     rotate_refresh_token,
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
+from wood.core.config import settings
 from wood.users.models import UserGroupEnum, UserModel
 
 PROVIDER = "google"
@@ -246,3 +249,48 @@ async def test_jti_of_other_user_rejected(session):
     forged = encode_token(user.id, type=TokenType.REFRESH.value, jti=jti)
     with pytest.raises(InvalidTokenError):
         await rotate_refresh_token(session, forged)
+
+
+# Абсолютна межа сесії
+
+
+async def test_login_starts_new_session(session):
+    user = await make_user(session)
+    before = datetime.now(UTC)
+
+    await issue_tokens(session, user.id)
+
+    [row] = await get_refresh_tokens(session)
+    assert before <= row.session_started_at <= datetime.now(UTC)
+
+
+async def test_rotation_keeps_session_start(session):
+    user = await make_user(session)
+    old = await issue_tokens(session, user.id)
+
+    await rotate_refresh_token(session, old.refresh_token)
+
+    old_row, new_row = await get_refresh_tokens(session)
+    assert old_row.session_started_at == new_row.session_started_at
+
+
+async def test_refresh_token_does_not_outlive_session(session):
+    user = await make_user(session)
+    started = datetime.now(UTC) - timedelta(days=settings.REFRESH_SESSION_MAX_DAYS - 10)
+    pair = await issue_tokens(session, user.id, session_started_at=started)
+
+    deadline = started + timedelta(days=settings.REFRESH_SESSION_MAX_DAYS)
+    claims = decode_token(pair.refresh_token, TokenType.REFRESH)
+
+    assert claims.expires_at == deadline.replace(microsecond=0)
+
+
+async def test_rotation_rejected_after_session_deadline(session):
+    user = await make_user(session)
+    pair = await issue_tokens(session, user.id)
+    long_ago = datetime.now(UTC) - timedelta(days=settings.REFRESH_SESSION_MAX_DAYS + 1)
+    await session.execute(update(RefreshTokenModel).values(session_started_at=long_ago))
+    await session.commit()
+
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, pair.refresh_token)
