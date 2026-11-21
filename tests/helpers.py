@@ -1,0 +1,71 @@
+"""Спільні константи й функції для тестів. Фікстури — у conftest.py."""
+
+from datetime import UTC, datetime, timedelta
+
+import jwt
+from sqlalchemy import func, select
+
+from wood.auth.models import RefreshTokenModel
+from wood.auth.tokens import ALGORITHM, TokenType
+from wood.core.config import settings
+from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
+
+EMAIL = "login@example.com"
+PASSWORD = "Str0ng!pass"
+
+
+async def make_user(
+    session,
+    *,
+    email: str = EMAIL,
+    hashed_password: str | None = None,
+    is_verified: bool = False,
+    is_active: bool = True,
+) -> UserModel:
+    """Створює користувача напряму в БД, без API"""
+    group = await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == UserGroupEnum.USER)
+    )
+    user = UserModel(
+        email=email,
+        hashed_password=hashed_password,
+        is_verified=is_verified,
+        is_active=is_active,
+        group=group,
+    )
+    session.add(user)
+    await session.commit()
+    return user
+
+
+async def count(session, model) -> int:
+    return await session.scalar(select(func.count()).select_from(model))
+
+
+async def get_refresh_tokens(session) -> list[RefreshTokenModel]:
+    stmt = select(RefreshTokenModel).order_by(RefreshTokenModel.id)
+    return list(await session.scalars(stmt))
+
+
+def encode_token(user_id: int, secret: str | None = None, **overrides) -> str:
+    """Валідний access-токен, у якому можна підмінити секрет або будь-яке поле"""
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(user_id),
+        "type": TokenType.ACCESS.value,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+        "jti": "x",
+    } | overrides
+    return jwt.encode(
+        payload, secret or settings.SECRET_KEY.get_secret_value(), algorithm=ALGORITHM
+    )
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def assert_unauthorized(r) -> None:
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"

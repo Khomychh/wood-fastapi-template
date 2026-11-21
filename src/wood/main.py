@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 
-from wood.api.auth import router as auth_router
-from wood.api.users import router as users_router
+from wood.auth.router import router as auth_router
+from wood.users.router import router as users_router
 
 app = FastAPI(title="Wood API")
 

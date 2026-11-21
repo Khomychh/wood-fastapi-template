@@ -12,19 +12,33 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from wood.config import settings
-from wood.db import Base, get_session
+from tests.helpers import EMAIL, PASSWORD
+from wood.core.config import settings
+from wood.core.db import Base, get_session
 from wood.main import app
 from wood.models import UserGroupModel
-from wood.models.users import UserGroupEnum
+from wood.users.models import UserGroupEnum
 
 _main_url = make_url(settings.DATABASE_URL)
 TEST_DATABASE_URL = _main_url.set(database=f"{_main_url.database}_test")
 assert TEST_DATABASE_URL.database.endswith("_test")
 
 SEEDED = {"user_groups"}
-EMAIL = "login@example.com"
-PASSWORD = "Str0ng!pass"
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "db: тест використовує базу даних")
+
+
+def pytest_collection_modifyitems(items):
+    """Тести, яким потрібна БД, автоматично отримують маркер db.
+
+    Швидкі тести без БД: uv run pytest -m "not db"
+    """
+    for item in items:
+        # fixturenames містить і непрямі залежності: client, registered тощо
+        if "session_factory" in item.fixturenames:
+            item.add_marker(pytest.mark.db)
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
