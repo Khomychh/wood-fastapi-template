@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Annotated, Any
 
@@ -9,7 +10,7 @@ from wood.auth.oauth.google import GoogleProvider
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
 from wood.core.dependencies import SessionDep
-from wood.users.models import UserModel
+from wood.users.models import UserGroupEnum, UserModel
 
 # Dependency. дістає токен із заголовка Authorization: Bearer і віддає його рядком
 # не перевіряє його
@@ -52,6 +53,26 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[UserModel, Depends(get_current_user)]
+
+
+def require_groups(
+    *groups: UserGroupEnum,
+) -> Callable[[UserModel], Awaitable[UserModel]]:
+    async def dependency(user: CurrentUser) -> UserModel:
+        if user.is_superuser or user.group.name in groups:
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not enough permissions",
+        )
+
+    return dependency
+
+
+ModeratorUser = Annotated[
+    UserModel, Depends(require_groups(UserGroupEnum.MODERATOR, UserGroupEnum.ADMIN))
+]
+AdminUser = Annotated[UserModel, Depends(require_groups(UserGroupEnum.ADMIN))]
 
 
 @lru_cache  # Потрібно, бо PyJWKClient всередині GoogleProvider кешує ключі Google
