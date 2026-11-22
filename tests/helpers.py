@@ -69,3 +69,13 @@ def bearer(token: str) -> dict[str, str]:
 def assert_unauthorized(r) -> None:
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
+
+
+async def login(client, email: str = EMAIL, password: str = PASSWORD) -> dict[str, str]:
+    r = await client.post("/auth/login", data={"username": email, "password": password})
+    assert r.status_code == 200
+    return r.json()
+
+
+async def refresh(client, token: str):
+    return await client.post("/auth/refresh", json={"refresh_token": token})

@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 
-from wood.auth.dependencies import OAuthProviderDep
+from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser, OAuthProviderDep
 from wood.auth.exceptions import (
     EmailNotVerifiedError,
     InactiveUserError,
@@ -16,6 +16,8 @@ from wood.auth.service import (
     authenticate,
     get_or_create_oauth_user,
     issue_tokens,
+    logout_all_sessions,
+    logout_session,
     register_user,
     rotate_refresh_token,
 )
@@ -140,3 +142,17 @@ async def oauth_login(
         ) from e
 
     return await issue_tokens(session, user.id)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(session: SessionDep, data: RefreshRequest) -> None:
+    await logout_session(session, data.refresh_token)
+
+
+@router.post(
+    "/logout-all",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=CURRENT_USER_RESPONSES,
+)
+async def logout_all(session: SessionDep, user: CurrentUser) -> None:
+    await logout_all_sessions(session, user.id)

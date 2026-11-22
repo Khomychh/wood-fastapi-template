@@ -58,7 +58,13 @@ async def change_password(
     user: UserModel,
     current_password: str | None,
     new_password: str,
-) -> None:
+    *,
+    logout_other_devices: bool = True,
+) -> TokenPair:
+    """Змінює пароль і за замовчуванням завершує всі сесії користувача
+
+    Повертає нову пару токенів, щоб поточний пристрій лишився залогіненим
+    """
     if user.hashed_password is not None:
         if current_password is None:
             raise InvalidCredentialsError
@@ -69,7 +75,10 @@ async def change_password(
             raise InvalidCredentialsError
 
     user.hashed_password = await asyncio.to_thread(hash_password, new_password)
-    await session.commit()
+    if logout_other_devices:
+        await _revoke_all_refresh_tokens(session, user.id)
+    # issue_tokens комітить і новий пароль, і відкликання, і новий токен разом
+    return await issue_tokens(session, user.id)
 
 
 async def authenticate(session: AsyncSession, email: str, password: str) -> UserModel:
@@ -214,6 +223,33 @@ async def rotate_refresh_token(session: AsyncSession, refresh_token: str) -> Tok
 
     stored.revoked_at = datetime.now(UTC)
     return await issue_tokens(session, stored.user_id, stored.session_started_at)
+
+
+async def logout_session(session: AsyncSession, refresh_token: str) -> None:
+    """Відкликає один refresh-токен, тобто завершує одну сесію.
+
+    Невалідний, прострочений чи вже відкликаний токен мовчки ігноруємо.
+    """
+    try:
+        claims = decode_token(refresh_token, TokenType.REFRESH)
+    except InvalidTokenError:
+        return
+
+    await session.execute(
+        update(RefreshTokenModel)
+        .where(
+            RefreshTokenModel.jti == claims.jti,
+            RefreshTokenModel.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
+    await session.commit()
+
+
+async def logout_all_sessions(session: AsyncSession, user_id: int) -> None:
+    """Відкликає всі refresh-токени користувача, тобто завершує всі сесії"""
+    await _revoke_all_refresh_tokens(session, user_id)
+    await session.commit()
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:

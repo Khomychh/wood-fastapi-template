@@ -4,12 +4,12 @@ import pytest
 from sqlalchemy import delete, update
 
 from tests.helpers import (
-    EMAIL,
-    PASSWORD,
     assert_unauthorized,
     bearer,
     encode_token,
     get_refresh_tokens,
+    login,
+    refresh,
 )
 from wood.auth.tokens import (
     TokenType,
@@ -23,15 +23,9 @@ URL = "/auth/refresh"
 REFRESH = TokenType.REFRESH
 
 
-async def refresh(client, token: str):
-    return await client.post(URL, json={"refresh_token": token})
-
-
 @pytest.fixture
 async def tokens(client, registered) -> dict[str, str]:
-    r = await client.post("/auth/login", data={"username": EMAIL, "password": PASSWORD})
-    assert r.status_code == 200
-    return r.json()
+    return await login(client)
 
 
 async def test_refresh_success(client, registered, tokens):

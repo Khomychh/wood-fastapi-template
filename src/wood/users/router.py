@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser
 from wood.auth.exceptions import InvalidCredentialsError
-from wood.auth.schemas import PasswordChangeRequest
+from wood.auth.schemas import PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
 from wood.core.dependencies import SessionDep
 from wood.users.schemas import UserRead
@@ -18,7 +18,7 @@ async def read_me(user: CurrentUser):
 # noinspection PyTypeChecker
 @router.post(
     "/me/password",
-    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=TokenPair,
     responses={
         **CURRENT_USER_RESPONSES,
         status.HTTP_400_BAD_REQUEST: {"description": "Current password is incorrect"},
@@ -26,9 +26,15 @@ async def read_me(user: CurrentUser):
 )
 async def update_password(
     session: SessionDep, user: CurrentUser, data: PasswordChangeRequest
-) -> None:
+) -> TokenPair:
     try:
-        await change_password(session, user, data.current_password, data.new_password)
+        return await change_password(
+            session,
+            user,
+            data.current_password,
+            data.new_password,
+            logout_other_devices=data.logout_other_devices,
+        )
     except InvalidCredentialsError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

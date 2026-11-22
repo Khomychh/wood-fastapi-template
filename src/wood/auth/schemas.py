@@ -41,6 +41,7 @@ class UserCreate(BaseModel):
 class PasswordChangeRequest(BaseModel):
     current_password: str | None = Field(default=None, repr=False)
     new_password: str = Field(repr=False)
+    logout_other_devices: bool = True
 
     @field_validator("new_password")
     @classmethod

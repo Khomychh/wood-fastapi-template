@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from tests.helpers import EMAIL, PASSWORD
+from tests.helpers import EMAIL, PASSWORD, bearer, login
 from wood.core.config import settings
 from wood.core.db import Base, get_session
 from wood.main import app
@@ -93,6 +93,4 @@ async def registered(client):
 
 @pytest.fixture
 async def auth_headers(client, registered) -> dict[str, str]:
-    r = await client.post("/auth/login", data={"username": EMAIL, "password": PASSWORD})
-    assert r.status_code == 200
-    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+    return bearer((await login(client))["access_token"])

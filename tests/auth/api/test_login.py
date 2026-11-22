@@ -13,7 +13,7 @@ from wood.users.models import UserModel
 URL = "/auth/login"
 
 
-async def login(client, username=EMAIL, password=PASSWORD):
+async def login_response(client, username=EMAIL, password=PASSWORD):
     return await client.post(URL, data={"username": username, "password": password})
 
 
@@ -22,7 +22,7 @@ async def get_user(session):
 
 
 async def test_login_success(client, registered):
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 200
     body = r.json()
     assert body["token_type"] == "bearer"
@@ -32,7 +32,7 @@ async def test_login_success(client, registered):
 
 
 async def test_login_stores_refresh_token(client, session, registered):
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 200
     claims = decode_token(r.json()["refresh_token"], TokenType.REFRESH)
 
@@ -42,7 +42,7 @@ async def test_login_stores_refresh_token(client, session, registered):
 
 
 async def test_login_email_case_and_whitespace_insensitive(client, registered):
-    r = await login(client, username=" Login@exaMPle.Com ")
+    r = await login_response(client, username=" Login@exaMPle.Com ")
     assert r.status_code == 200
 
 
@@ -54,7 +54,7 @@ async def test_login_email_case_and_whitespace_insensitive(client, registered):
     ],
 )
 async def test_login_invalid_credentials(client, registered, username, password):
-    r = await login(client, username=username, password=password)
+    r = await login_response(client, username=username, password=password)
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
 
@@ -67,12 +67,12 @@ async def inactive(session, registered):
 
 
 async def test_login_inactive_user(client, inactive):
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 403
 
 
 async def test_login_inactive_user_with_wrong_password(client, inactive):
-    r = await login(client, password="Wr0ng!pass")
+    r = await login_response(client, password="Wr0ng!pass")
     assert r.status_code == 401
 
 
@@ -81,7 +81,7 @@ async def test_login_updates_last_login_at(client, session, registered):
     assert user.last_login_at is None
 
     before = datetime.now(UTC)
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 200
 
     await session.refresh(user)
@@ -102,7 +102,7 @@ async def test_login_rehashes_outdated_password(client, session, registered):
     user.hashed_password = old_hash
     await session.commit()
 
-    assert (await login(client)).status_code == 200
+    assert (await login_response(client)).status_code == 200
 
     await session.refresh(user)
     assert user.hashed_password != old_hash
@@ -118,7 +118,7 @@ async def oauth_only(session, registered):
 
 
 async def test_login_oauth_only_user(client, oauth_only):
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
     assert r.json()["detail"] == "Invalid email or password"
@@ -129,7 +129,7 @@ async def test_login_oauth_only_inactive_user(client, session, oauth_only):
     user.is_active = False
     await session.commit()
 
-    r = await login(client)
+    r = await login_response(client)
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
 
@@ -141,7 +141,7 @@ async def test_login_oauth_only_user_runs_dummy_hash(client, oauth_only, monkeyp
         lambda password: calls.append(password),
     )
 
-    await login(client)
+    await login_response(client)
     assert calls == [PASSWORD]
 
 
