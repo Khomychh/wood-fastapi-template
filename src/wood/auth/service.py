@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
@@ -6,12 +8,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.auth.exceptions import (
+    EmailAlreadyVerifiedError,
     EmailNotVerifiedError,
     InactiveUserError,
     InvalidCredentialsError,
+    InvalidEmailTokenError,
     UserAlreadyExistsError,
 )
-from wood.auth.models import OAuthAccountModel, RefreshTokenModel
+from wood.auth.models import (
+    EmailTokenModel,
+    EmailTokenPurpose,
+    OAuthAccountModel,
+    RefreshTokenModel,
+)
 from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.passwords import (
     hash_password,
@@ -28,6 +37,7 @@ from wood.auth.tokens import (
     decode_token,
 )
 from wood.core.config import settings
+from wood.core.email import EmailSender
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -253,6 +263,35 @@ async def logout_all_sessions(session: AsyncSession, user_id: int) -> None:
     await session.commit()
 
 
+async def create_verification_token(session: AsyncSession, user: UserModel) -> str:
+    """Створює токен для верифікації електронної пошти. Повертає сам токен, у БД лише його хеш"""
+    if user.is_verified:
+        raise EmailAlreadyVerifiedError
+    lifetime = timedelta(hours=settings.VERIFICATION_TOKEN_LIFETIME_HOURS)
+    return await _create_email_token(
+        session, user.id, EmailTokenPurpose.VERIFY_EMAIL, lifetime
+    )
+
+
+async def verify_email(session: AsyncSession, token: str) -> None:
+    user_id = await _consume_email_token(session, token, EmailTokenPurpose.VERIFY_EMAIL)
+    user = await session.get_one(UserModel, user_id)
+    user.is_verified = True
+    await session.commit()
+
+
+async def send_verification_email(sender: EmailSender, to: str, token: str) -> None:
+    link = f"{settings.FRONTEND_URL}/verify-email?token={token}"
+    hours = settings.VERIFY_EMAIL_TOKEN_EXPIRE_HOURS
+    await sender.send(
+        to,
+        "Confirm your email",
+        f"Open this link to confirm your email:\n{link}\n\n"
+        f"The link is valid for {hours} hours. "
+        "If you did not register, ignore this email.",
+    )
+
+
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
     await session.execute(
         update(RefreshTokenModel)
@@ -267,3 +306,48 @@ async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> Non
 def _session_deadline(session_started_at: datetime) -> datetime:
     """Момент, після якого сесію не можна продовжити"""
     return session_started_at + timedelta(days=settings.REFRESH_SESSION_MAX_DAYS)
+
+
+def _hash_email_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def _create_email_token(
+    session: AsyncSession,
+    user_id: int,
+    purpose: EmailTokenPurpose,
+    lifetime: timedelta,
+) -> str:
+    token = secrets.token_urlsafe(32)
+    session.add(
+        EmailTokenModel(
+            token_hash=_hash_email_token(token),
+            purpose=purpose,
+            user_id=user_id,
+            expires_at=datetime.now(UTC) + lifetime,
+        )
+    )
+    await session.commit()
+    return token
+
+
+async def _consume_email_token(
+    session: AsyncSession, token: str, purpose: EmailTokenPurpose
+) -> int:
+    """Позначає токен як використаний і повертає user_id. Не комітить"""
+
+    # FOR UPDATE: два одночасні кліки на посилання не використають токен двічі
+    stmt = (
+        select(EmailTokenModel)
+        .where(
+            EmailTokenModel.token_hash == _hash_email_token(token),
+            EmailTokenModel.purpose == purpose,
+        )
+        .with_for_update()
+    )
+    stored = await session.scalar(stmt)
+    now = datetime.now(UTC)
+    if stored is None or stored.used_at is not None or stored.expires_at <= now:
+        raise InvalidEmailTokenError
+    stored.used_at = now
+    return stored.user_id

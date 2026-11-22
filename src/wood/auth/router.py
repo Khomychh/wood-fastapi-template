@@ -1,28 +1,39 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser, OAuthProviderDep
 from wood.auth.exceptions import (
+    EmailAlreadyVerifiedError,
     EmailNotVerifiedError,
     InactiveUserError,
     InvalidCredentialsError,
+    InvalidEmailTokenError,
     UserAlreadyExistsError,
 )
 from wood.auth.oauth.base import OAuthError
-from wood.auth.schemas import OAuthLoginRequest, RefreshRequest, TokenPair, UserCreate
+from wood.auth.schemas import (
+    EmailTokenRequest,
+    OAuthLoginRequest,
+    RefreshRequest,
+    TokenPair,
+    UserCreate,
+)
 from wood.auth.service import (
     authenticate,
+    create_verification_token,
     get_or_create_oauth_user,
     issue_tokens,
     logout_all_sessions,
     logout_session,
     register_user,
     rotate_refresh_token,
+    send_verification_email,
+    verify_email,
 )
 from wood.auth.tokens import InvalidTokenError
-from wood.core.dependencies import SessionDep
+from wood.core.dependencies import EmailSenderDep, SessionDep
 from wood.users.schemas import UserRead
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -39,7 +50,12 @@ router = APIRouter(prefix="/auth", tags=["auth"])
         },
     },
 )
-async def register(session: SessionDep, data: UserCreate):
+async def register(
+    session: SessionDep,
+    data: UserCreate,
+    sender: EmailSenderDep,
+    background_tasks: BackgroundTasks,
+):
     try:
         user = await register_user(session, data)
     except UserAlreadyExistsError as e:
@@ -48,6 +64,8 @@ async def register(session: SessionDep, data: UserCreate):
             detail="User with this email already exists",
         ) from e
 
+    token = await create_verification_token(session, user)
+    background_tasks.add_task(send_verification_email, sender, user.email, token)
     return user
 
 
@@ -156,3 +174,46 @@ async def logout(session: SessionDep, data: RefreshRequest) -> None:
 )
 async def logout_all(session: SessionDep, user: CurrentUser) -> None:
     await logout_all_sessions(session, user.id)
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/verify-email",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid or expired token"},
+    },
+)
+async def confirm_email(session: SessionDep, data: EmailTokenRequest) -> None:
+    try:
+        await verify_email(session, data.token)
+    except InvalidEmailTokenError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired token",
+        ) from e
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/verify-email/resend",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_409_CONFLICT: {"description": "Email is already verified"},
+    },
+)
+async def resend_verification_email(
+    session: SessionDep,
+    user: CurrentUser,
+    sender: EmailSenderDep,
+    background_tasks: BackgroundTasks,
+) -> None:
+    try:
+        token = await create_verification_token(session, user)
+    except EmailAlreadyVerifiedError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already verified",
+        ) from e
+    background_tasks.add_task(send_verification_email, sender, user.email, token)

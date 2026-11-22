@@ -1,3 +1,4 @@
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,9 +12,10 @@ from tests.helpers import (
     make_user,
 )
 from wood.auth.exceptions import EmailNotVerifiedError, InactiveUserError
-from wood.auth.models import OAuthAccountModel, RefreshTokenModel
+from wood.auth.models import EmailTokenModel, OAuthAccountModel, RefreshTokenModel
 from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.service import (
+    create_verification_token,
     get_or_create_oauth_user,
     issue_tokens,
     rotate_refresh_token,
@@ -307,3 +309,15 @@ async def test_rotation_rejected_after_session_deadline(session):
 
     with pytest.raises(InvalidTokenError):
         await rotate_refresh_token(session, pair.refresh_token)
+
+
+# create_verification_token
+
+
+async def test_verification_token_stored_as_hash(session):
+    user = await make_user(session)
+
+    token = await create_verification_token(session, user)
+
+    row = await session.scalar(select(EmailTokenModel))
+    assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()

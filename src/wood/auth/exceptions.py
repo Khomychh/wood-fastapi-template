@@ -12,3 +12,11 @@ class InactiveUserError(Exception):
 
 class EmailNotVerifiedError(Exception):
     pass
+
+
+class EmailAlreadyVerifiedError(Exception):
+    pass
+
+
+class InvalidEmailTokenError(Exception):
+    pass

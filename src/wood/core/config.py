@@ -16,6 +16,9 @@ class Settings(BaseSettings):
 
     GOOGLE_CLIENT_ID: str | None = None
 
+    FRONTEND_URL: str = "http://localhost:3000"
+    VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
+
     EMAIL_FROM: str = "Wood <noreply@wood.local>"
     SMTP_HOST: str = "localhost"
     SMTP_PORT: int = 1025

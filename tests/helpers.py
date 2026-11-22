@@ -1,5 +1,7 @@
 """Спільні константи й функції для тестів. Фікстури — у conftest.py."""
 
+import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -79,3 +81,25 @@ async def login(client, email: str = EMAIL, password: str = PASSWORD) -> dict[st
 
 async def refresh(client, token: str):
     return await client.post("/auth/refresh", json={"refresh_token": token})
+
+
+@dataclass
+class SentEmail:
+    to: str
+    subject: str
+    body: str
+
+
+class FakeEmailSender:
+    def __init__(self) -> None:
+        self.sent: list[SentEmail] = []
+
+    async def send(self, to: str, subject: str, body: str) -> None:
+        self.sent.append(SentEmail(to, subject, body))
+
+
+def token_from_email(email: SentEmail) -> str:
+    """Дістає токен з посилання ?token=... у листі"""
+    match = re.search(r"token=([\w-]+)", email.body)
+    assert match is not None
+    return match.group(1)

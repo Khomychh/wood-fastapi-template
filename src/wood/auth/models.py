@@ -1,7 +1,8 @@
+import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import DateTime, Enum, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from wood.core.db import Base
@@ -49,3 +50,32 @@ class RefreshTokenModel(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<RefreshTokenModel(id={self.id}, user_id={self.user_id}, revoked_at={self.revoked_at})>"
+
+
+class EmailTokenPurpose(enum.StrEnum):
+    VERIFY_EMAIL = "verify_email"
+    RESET_PASSWORD = "reset_password"
+
+
+class EmailTokenModel(TimestampMixin, Base):
+    __tablename__ = "email_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    purpose: Mapped[EmailTokenPurpose] = mapped_column(
+        Enum(
+            EmailTokenPurpose,
+            values_callable=lambda obj: [e.value for e in obj],
+            # VARCHAR замість типу Postgres: нове значення purpose не потребує ALTER TYPE
+            native_enum=False,
+            length=32,
+        )
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"<EmailTokenModel(id={self.id}, user_id={self.user_id}, purpose={self.purpose}, used_at={self.used_at})>"

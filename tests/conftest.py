@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from tests.helpers import EMAIL, PASSWORD, bearer, login
+from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login
 from wood.core.config import settings
 from wood.core.db import Base, get_session
+from wood.core.email import get_email_sender
 from wood.main import app
 from wood.models import UserGroupModel
 from wood.users.models import UserGroupEnum
@@ -72,12 +73,14 @@ async def session(session_factory) -> AsyncIterator[AsyncSession]:
 
 
 @pytest_asyncio.fixture
-async def client(session_factory) -> AsyncIterator[AsyncClient]:
+async def client(session_factory, email_sender) -> AsyncIterator[AsyncClient]:
     async def override_get_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
             yield session
 
     app.dependency_overrides[get_session] = override_get_session
+    # Жоден тест API не надсилає справжніх листів
+    app.dependency_overrides[get_email_sender] = lambda: email_sender
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
@@ -94,3 +97,8 @@ async def registered(client):
 @pytest.fixture
 async def auth_headers(client, registered) -> dict[str, str]:
     return bearer((await login(client))["access_token"])
+
+
+@pytest.fixture
+def email_sender() -> FakeEmailSender:
+    return FakeEmailSender()
