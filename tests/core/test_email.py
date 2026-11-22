@@ -1,10 +1,12 @@
 from email.message import EmailMessage
 
 import aiosmtplib
+import pytest
+from jinja2 import UndefinedError
 from pydantic import SecretStr
 
 from wood.core.config import settings
-from wood.core.email import SmtpEmailSender
+from wood.core.email import SmtpEmailSender, render_email
 
 
 async def test_smtp_sender_builds_message(monkeypatch):
@@ -53,3 +55,8 @@ async def test_smtp_sender_passes_smtp_settings(monkeypatch):
         "start_tls": True,
         "timeout": 10,
     }
+
+
+def test_render_email_requires_all_variables():
+    with pytest.raises(UndefinedError):
+        render_email("verify_email", link="https://example.com")

@@ -37,7 +37,7 @@ from wood.auth.tokens import (
     decode_token,
 )
 from wood.core.config import settings
-from wood.core.email import EmailSender
+from wood.core.email import EmailSender, render_email
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -267,7 +267,7 @@ async def create_verification_token(session: AsyncSession, user: UserModel) -> s
     """Створює токен для верифікації електронної пошти. Повертає сам токен, у БД лише його хеш"""
     if user.is_verified:
         raise EmailAlreadyVerifiedError
-    lifetime = timedelta(hours=settings.VERIFICATION_TOKEN_LIFETIME_HOURS)
+    lifetime = timedelta(hours=settings.VERIFY_EMAIL_TOKEN_EXPIRE_HOURS)
     return await _create_email_token(
         session, user.id, EmailTokenPurpose.VERIFY_EMAIL, lifetime
     )
@@ -281,15 +281,12 @@ async def verify_email(session: AsyncSession, token: str) -> None:
 
 
 async def send_verification_email(sender: EmailSender, to: str, token: str) -> None:
-    link = f"{settings.FRONTEND_URL}/verify-email?token={token}"
-    hours = settings.VERIFY_EMAIL_TOKEN_EXPIRE_HOURS
-    await sender.send(
-        to,
-        "Confirm your email",
-        f"Open this link to confirm your email:\n{link}\n\n"
-        f"The link is valid for {hours} hours. "
-        "If you did not register, ignore this email.",
+    body = render_email(
+        "verify_email",
+        link=f"{settings.FRONTEND_URL}/verify-email?token={token}",
+        hours=settings.VERIFY_EMAIL_TOKEN_EXPIRE_HOURS,
     )
+    await sender.send(to, "Confirm your email", body)
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:

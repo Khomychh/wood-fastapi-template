@@ -2,8 +2,21 @@ from email.message import EmailMessage
 from typing import Protocol
 
 import aiosmtplib
+from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
 
 from wood.core.config import settings
+
+# Шаблони листів лежать у src/wood/templates/email
+_templates = Environment(
+    loader=PackageLoader("wood", "templates/email"),
+    autoescape=select_autoescape(),
+    undefined=StrictUndefined,
+)
+
+
+def render_email(name: str, **context: object) -> str:
+    """Рендерить текст листа з шаблону <name>.txt"""
+    return _templates.get_template(f"{name}.txt").render(**context)
 
 
 class EmailSender(Protocol):
