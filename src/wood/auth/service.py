@@ -154,6 +154,7 @@ async def get_or_create_oauth_user(
 
                 # Акаунт міг створити хтось інший — забираємо в нього всі способи входу
                 user.hashed_password = None
+                await _revoke_all_refresh_tokens(session, user.id)
 
         session.add(
             OAuthAccountModel(

@@ -117,6 +117,7 @@ async def test_oauth_users_are_not_mixed_up(session):
 
 async def test_links_to_existing_user_by_email(session):
     existing = await make_password_user(session, is_verified=True)
+    await issue_tokens(session, existing.id)
 
     user = await get_or_create_oauth_user(session, oauth_info(email=EMAIL.upper()))
 
@@ -124,6 +125,18 @@ async def test_links_to_existing_user_by_email(session):
     assert user.hashed_password == HASHED_PASSWORD
     assert await count(session, UserModel) == 1
     assert await count(session, OAuthAccountModel) == 1
+    [row] = await get_refresh_tokens(session)
+    assert row.revoked_at is None
+
+
+async def test_linking_unverified_user_revokes_sessions(session):
+    existing = await make_password_user(session, is_verified=False)
+    await issue_tokens(session, existing.id)
+
+    await get_or_create_oauth_user(session, oauth_info())
+
+    [row] = await get_refresh_tokens(session)
+    assert row.revoked_at is not None
 
 
 async def test_linking_unverified_user_removes_password(session):
