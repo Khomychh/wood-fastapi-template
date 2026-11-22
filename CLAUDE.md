@@ -1,0 +1,30 @@
+# CLAUDE.md
+
+Бекенд гри wood: FastAPI + async SQLAlchemy 2 (asyncpg), Postgres 17, `uv`.
+Зараз реалізовано авторизацію; згодом цей код стане основою шаблону для інших проєктів.
+Деталі архітектури — у `docs/architecture.md`, читай його перед змінами в auth/OAuth.
+
+## Команди
+- БД: `docker compose up -d db`
+- Запуск: `uv run fastapi dev src/wood/main.py`
+- Тести: `uv run pytest`; швидкі, без БД: `uv run pytest -m "not db"`
+- Лінтер: `uv run ruff check . && uv run ruff format .`
+- Міграція: `uv run alembic revision --autogenerate -m "..."` → `uv run alembic upgrade head`
+
+## Правила
+- Код поділено за доменами: `core/`, `users/`, `auth/`, згодом — домени гри. У домені лише потрібні модулі з набору: `models`, `schemas`, `service`, `router`, `dependencies`, `exceptions`.
+- Залежності: `auth` → `users` → `core`, ніколи навпаки. Роутер може брати залежності й сервіси з іншого домену.
+- `UserModel` не має зворотних зв'язків на моделі інших доменів. Вони посилаються на користувача через `user_id` і, за потреби, `relationship()` на своєму боці.
+- Сервіси кидають доменні винятки, HTTPException — тільки в `router.py` і `dependencies.py`.
+- Нову модель обов'язково додай у реєстр `src/wood/models.py`, інакше її не побачать Alembic і тести.
+- `profile` має `lazy="raise"` — завантажуй через `selectinload`.
+- Тести повторюють структуру src: `tests/<домен>/test_<модуль>.py`, endpoint'и — `tests/<домен>/api/test_<endpoint>.py`. Спільне — у `tests/helpers.py`, фікстури — у `conftest.py`. Тест-файли не імпортують один одного.
+- Коментарі й docstring — українською. Мої коментарі не видаляй.
+
+## Ніколи
+- Ти не пишеш код у файлах, лише у чаті. Я читаю і переписую вручну
+- Не змінюй застосовані міграції.
+- Не чіпай фіктивний хеш паролів і логіку прив'язки OAuth без мого підтвердження — це захист.
+
+## Після змін
+Запусти тести й ruff. Не кажи «готово», поки щось падає.
