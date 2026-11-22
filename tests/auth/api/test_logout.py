@@ -27,6 +27,7 @@ async def test_logout_keeps_other_sessions(client, registered):
 
     r = await refresh(client, laptop["refresh_token"])
     assert r.status_code == 200
+    assert_unauthorized(await refresh(client, phone["refresh_token"]))
 
 
 async def test_logout_twice(client, registered):

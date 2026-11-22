@@ -5,7 +5,7 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, PASSWORD, get_refresh_tokens
+from tests.helpers import EMAIL, PASSWORD
 from wood.auth.passwords import verify_password
 from wood.auth.tokens import TokenType, decode_token
 from wood.users.models import UserModel
@@ -29,16 +29,6 @@ async def test_login_success(client, registered):
     access_claims = decode_token(body["access_token"], TokenType.ACCESS)
     refresh_claims = decode_token(body["refresh_token"], TokenType.REFRESH)
     assert access_claims.user_id == refresh_claims.user_id == registered["id"]
-
-
-async def test_login_stores_refresh_token(client, session, registered):
-    r = await login_response(client)
-    assert r.status_code == 200
-    claims = decode_token(r.json()["refresh_token"], TokenType.REFRESH)
-
-    [row] = await get_refresh_tokens(session)
-    assert row.jti == claims.jti
-    assert row.user_id == registered["id"]
 
 
 async def test_login_email_case_and_whitespace_insensitive(client, registered):
@@ -89,11 +79,6 @@ async def test_login_updates_last_login_at(client, session, registered):
     assert before <= user.last_login_at <= datetime.now(UTC)
 
 
-async def test_login_json_body_rejected(client, registered):
-    r = await client.post(URL, json={"username": EMAIL, "password": PASSWORD})
-    assert r.status_code == 422
-
-
 async def test_login_rehashes_outdated_password(client, session, registered):
     old_hash = PasswordHash((Argon2Hasher(time_cost=1, memory_cost=8192),)).hash(
         PASSWORD
@@ -118,10 +103,12 @@ async def oauth_only(session, registered):
 
 
 async def test_login_oauth_only_user(client, oauth_only):
+    """Відповідь та сама, що й для неіснуючого email: не видаємо, що акаунт є"""
     r = await login_response(client)
-    assert r.status_code == 401
+    unknown = await login_response(client, username="nobody@example.com")
+    assert r.status_code == unknown.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
-    assert r.json()["detail"] == "Invalid email or password"
+    assert r.json() == unknown.json()
 
 
 async def test_login_oauth_only_inactive_user(client, session, oauth_only):

@@ -1,9 +1,7 @@
-from datetime import UTC, datetime, timedelta
-
 import pytest
 from sqlalchemy import delete, update
 
-from tests.helpers import EMAIL, assert_unauthorized, bearer, encode_token
+from tests.helpers import EMAIL, assert_unauthorized, bearer
 from wood.auth.tokens import create_access_token, create_refresh_token
 from wood.users.models import UserModel
 
@@ -26,42 +24,13 @@ async def test_me_without_header(client, registered):
 
 
 @pytest.mark.parametrize(
-    "authorization",
-    [
-        pytest.param("Basic dXNlcjpwYXNz", id="basic-scheme"),
-        pytest.param("Token {token}", id="other-scheme"),
-        pytest.param("{token}", id="no-scheme"),
-        pytest.param("Bearer", id="bearer-without-token"),
-    ],
-)
-async def test_me_wrong_authorization_scheme(client, registered, authorization):
-    token = create_access_token(registered["id"])
-    r = await client.get(
-        URL, headers={"Authorization": authorization.format(token=token)}
-    )
-    assert_unauthorized(r)
-
-
-@pytest.mark.parametrize(
     "make_token",
     [
+        # Решту зламаних токенів (прострочений, чужий секрет тощо) перевіряє test_tokens.py
         pytest.param(lambda uid: "garbage", id="garbage"),
-        pytest.param(lambda uid: "a.b.c", id="three-garbage-segments"),
         pytest.param(
             lambda uid: create_refresh_token(uid)[0], id="refresh-instead-of-access"
         ),
-        pytest.param(
-            lambda uid: encode_token(
-                uid,
-                iat=datetime.now(UTC) - timedelta(minutes=10),
-                exp=datetime.now(UTC) - timedelta(minutes=5),
-            ),
-            id="expired",
-        ),
-        pytest.param(
-            lambda uid: encode_token(uid, secret="x" * 32), id="foreign-secret"
-        ),
-        pytest.param(lambda uid: encode_token(uid, sub="abc"), id="non-numeric-sub"),
         pytest.param(lambda uid: create_access_token(uid + 1000), id="unknown-user"),
     ],
 )

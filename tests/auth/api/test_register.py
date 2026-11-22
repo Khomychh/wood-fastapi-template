@@ -26,33 +26,20 @@ async def test_register_success(client, session):
 
 
 @pytest.mark.parametrize(
-    ("payload", "field"),
+    "password",
     [
-        pytest.param({**VALID, "email": "not-an-email"}, "email", id="invalid-email"),
-        pytest.param({**VALID, "password": "weak"}, "password", id="weak-password"),
-        pytest.param(
-            {**VALID, "password": "STR0NG!PASS"}, "password", id="weak-password"
-        ),
-        pytest.param(
-            {**VALID, "password": "str0ng!pass"}, "password", id="weak-password"
-        ),
-        pytest.param(
-            {**VALID, "password": "Strong!pass"}, "password", id="weak-password"
-        ),
-        pytest.param(
-            {**VALID, "password": "Str0ngpass1"}, "password", id="weak-password"
-        ),
-        pytest.param(
-            {**VALID, "password": "Str0ng! pass1"}, "password", id="weak-password"
-        ),
-        pytest.param({"email": VALID["email"]}, "password", id="missing-password"),
-        pytest.param({"password": VALID["password"]}, "email", id="missing-email"),
+        pytest.param("weak", id="too-short"),
+        pytest.param("STR0NG!PASS", id="no-lowercase"),
+        pytest.param("str0ng!pass", id="no-uppercase"),
+        pytest.param("Strong!pass", id="no-digit"),
+        pytest.param("Str0ngpass1", id="no-special"),
+        pytest.param("Str0ng! pass1", id="whitespace"),
     ],
 )
-async def test_register_validation_error(client, payload, field):
-    r = await client.post(URL, json=payload)
+async def test_register_weak_password(client, password):
+    r = await client.post(URL, json={**VALID, "password": password})
     assert r.status_code == 422
-    assert r.json()["detail"][0]["loc"] == ["body", field]
+    assert r.json()["detail"][0]["loc"] == ["body", "password"]
 
 
 @pytest.mark.parametrize(

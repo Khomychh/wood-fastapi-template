@@ -26,6 +26,7 @@ async def test_logout_all_keeps_other_users_sessions(client, registered):
 
     await client.post(URL, headers=bearer(mine["access_token"]))
 
+    assert_unauthorized(await refresh(client, mine["refresh_token"]))
     r = await refresh(client, other["refresh_token"])
     assert r.status_code == 200
 

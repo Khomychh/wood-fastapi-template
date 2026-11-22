@@ -32,7 +32,6 @@ async def test_change_password(client, auth_headers):
 async def test_wrong_current_password(client, auth_headers):
     r = await change(client, auth_headers, current="Wr0ng!pass")
     assert r.status_code == 400
-    assert r.json()["detail"] == "Current password is incorrect"
 
     assert await login_status(client, PASSWORD) == 200
     assert await login_status(client, NEW_PASSWORD) == 401

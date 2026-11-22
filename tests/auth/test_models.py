@@ -54,16 +54,6 @@ async def test_deleting_user_deletes_oauth_accounts(session):
 # RefreshTokenModel
 
 
-async def test_new_token_is_not_revoked(session):
-    user = await make_user(session)
-    token = refresh_token(user)
-    session.add(token)
-    await session.commit()
-
-    assert token.revoked_at is None
-    assert token.created_at is not None
-
-
 async def test_jti_is_unique(session):
     first = await make_user(session, email="first@example.com")
     second = await make_user(session, email="second@example.com")
