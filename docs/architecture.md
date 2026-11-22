@@ -47,6 +47,7 @@ Mailpit у контейнері ловить усі листи: SMTP localhost:1
 - `registered` і `auth_headers` — зареєстрований користувач, який уже ввійшов.
 - Тести, яким потрібна БД, автоматично отримують маркер `db` (хук у `conftest.py`). Без БД: `uv run pytest -m "not db"`.
 - `asyncio_mode = "auto"`. Один тест: `uv run pytest tests/auth/api/test_login.py::test_login_success`.
+- CI: `.github/workflows/ci.yml` на кожен push у будь-яку гілку запускає `uv sync --locked`, ruff, міграції з нуля + `alembic check` (ловить зміну моделі без міграції) і pytest із сервісом Postgres 17. Змінні середовища задані в самому workflow (тестові, не секрети), `.env` у CI немає.
 
 ## Неочевидне
 - Зв'язок `group` має `lazy="joined"`.
