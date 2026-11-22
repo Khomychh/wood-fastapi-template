@@ -1,8 +1,9 @@
 # Архітектура wood
 
 ## Налаштування
-`cp .env.example .env` (DATABASE_URL, SECRET_KEY, GOOGLE_CLIENT_ID), `uv sync`.
+`cp .env.example .env` (DATABASE_URL, SECRET_KEY, GOOGLE_CLIENT_ID; `SMTP_*` — лише для справжньої пошти), `uv sync`, `docker compose up -d`.
 Postgres у контейнері: localhost:5432, wood/wood/wood.
+Mailpit у контейнері ловить усі листи: SMTP localhost:1025, вебінтерфейс http://localhost:8025. Налаштування `SMTP_*` за замовчуванням вказують на нього.
 
 ## Структура `src/wood/`
 - `main.py` — створює застосунок і підключає роутери.
@@ -11,6 +12,7 @@ Postgres у контейнері: localhost:5432, wood/wood/wood.
   - `config.py` — `Settings`;
   - `db.py` — engine, `Base` (naming convention, `eager_defaults`), `get_session`;
   - `mixins.py` — `TimestampMixin`;
+  - `email.py` — Protocol `EmailSender` (`send(to, subject, body)`), `SmtpEmailSender` (aiosmtplib), `get_email_sender`;
   - `dependencies.py` — `SessionDep`.
 - `users/` — хто користувач:
   - `models.py` — `UserModel`, `UserGroupModel`, `UserProfileModel`, `UserGroupEnum`, `GenderEnum`;
@@ -49,7 +51,7 @@ Postgres у контейнері: localhost:5432, wood/wood/wood.
 ## Неочевидне
 - Зв'язок `group` має `lazy="joined"`.
 - `hashed_password` може бути NULL (OAuth-користувачі). Вхід за паролем таким відхиляється, але фіктивний хеш однаково перевіряється — захист від перебору email за часом відповіді.
-- Прив'язка OAuth (`auth/service.get_or_create_oauth_user`): спершу пошук за `(provider, sub)`, потім за підтвердженим email. Якщо прив'язується до наявного непідтвердженого користувача, його пароль обнуляється.
+- Прив'язка OAuth (`auth/service.get_or_create_oauth_user`): спершу пошук за `(provider, sub)`, потім за підтвердженим email. Якщо прив'язується до наявного непідтвердженого користувача, його пароль обнуляється і відкликаються всі його сесії.
 - Кожен виданий refresh-токен має рядок у `refresh_tokens` (`jti`, `expires_at`, `revoked_at`, `session_started_at`). Access-токени в БД не зберігаються й живуть до `exp` (15 хв) навіть після logout.
 - `/auth/refresh` ротує токен: старий відкликається, видається новий. Повторне використання вже відкликаного токена відкликає всі сесії користувача (reuse detection). Сесія не живе довше за `REFRESH_SESSION_MAX_DAYS` від входу.
 - `/auth/logout` завжди відповідає 204 (RFC 7009) і не запускає reuse detection, бо клієнт міг повторити запит. `/auth/logout-all` вимагає access-токен.
@@ -59,3 +61,5 @@ Postgres у контейнері: localhost:5432, wood/wood/wood.
 - `get_oauth_providers()` кешується через `lru_cache`; Google додається лише з `GOOGLE_CLIENT_ID`. У тестах — `app.dependency_overrides` або очищення кешу.
 - Групи `user`/`moderator`/`admin` заповнює перша міграція (`op.bulk_insert`), у тестах — фікстура. Нові користувачі отримують `user`.
 - Файли міграцій: `YYYY_MM_DD_HHMM-<rev>_<slug>`. Ruff не перевіряє `migrations/versions`.
+- `SMTP_START_TLS` — явний `bool`, а не автоматичний режим aiosmtplib (`None`): в автоматичному режимі TLS вмикається лише тоді, коли сервер його пропонує, і пароль SMTP може піти відкритим текстом.
+- Тести `SmtpEmailSender` підміняють `aiosmtplib.send` через `monkeypatch`, тож у `core/email.py` виклик має йти саме як `aiosmtplib.send(...)`, а не через `from aiosmtplib import send`.

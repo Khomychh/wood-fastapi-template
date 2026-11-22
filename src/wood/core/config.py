@@ -16,5 +16,13 @@ class Settings(BaseSettings):
 
     GOOGLE_CLIENT_ID: str | None = None
 
+    EMAIL_FROM: str = "Wood <noreply@wood.local>"
+    SMTP_HOST: str = "localhost"
+    SMTP_PORT: int = 1025
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: SecretStr | None = None
+    SMTP_USE_TLS: bool = False  # TLS одразу, зазвичай порт 465
+    SMTP_START_TLS: bool = False  # Перехід на TLS після з'єднання, зазвичай порт 587
+
 
 settings = Settings()

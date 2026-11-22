@@ -5,7 +5,7 @@
 Деталі архітектури — у `docs/architecture.md`, читай його перед змінами в auth/OAuth.
 
 ## Команди
-- БД: `docker compose up -d db`
+- БД і пошта: `docker compose up -d` (Postgres + Mailpit; листи — http://localhost:8025)
 - Запуск: `uv run fastapi dev src/wood/main.py`
 - Тести: `uv run pytest`; швидкі, без БД: `uv run pytest -m "not db"`
 - Лінтер: `uv run ruff check . && uv run ruff format .`
