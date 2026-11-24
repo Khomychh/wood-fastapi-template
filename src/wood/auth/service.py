@@ -289,6 +289,52 @@ async def send_verification_email(sender: EmailSender, to: str, token: str) -> N
     await sender.send(to, "Confirm your email", body)
 
 
+async def create_password_reset_token(session: AsyncSession, email: str) -> str | None:
+    """Створює токен для скидання паролю.
+
+    Повертає None, якщо активного користувача з таким email немає
+    """
+    user = await session.scalar(select(UserModel).where(UserModel.email == email))
+    if user is None or not user.is_active:
+        return None
+    lifetime = timedelta(minutes=settings.RESET_PASSWORD_TOKEN_EXPIRE_MINUTES)
+    return await _create_email_token(
+        session, user.id, EmailTokenPurpose.RESET_PASSWORD, lifetime
+    )
+
+
+async def reset_password(session: AsyncSession, token: str, new_password: str) -> None:
+    """Ставить новий пароль і завершує всі сесії"""
+    user_id = await _consume_email_token(
+        session, token, EmailTokenPurpose.RESET_PASSWORD
+    )
+    user = await session.get_one(UserModel, user_id)
+    user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+    # Користувач заодно довів, що пошта належить йому
+    user.is_verified = True
+    await _revoke_all_refresh_tokens(session, user_id)
+    # Інші попередні посилання більше не працюють
+    await session.execute(
+        update(EmailTokenModel)
+        .where(
+            EmailTokenModel.user_id == user_id,
+            EmailTokenModel.purpose == EmailTokenPurpose.RESET_PASSWORD,
+            EmailTokenModel.used_at.is_(None),
+        )
+        .values(used_at=datetime.now(UTC))
+    )
+    await session.commit()
+
+
+async def send_password_reset_email(sender: EmailSender, to: str, token: str) -> None:
+    body = render_email(
+        "reset_password",
+        link=f"{settings.FRONTEND_URL}/reset-password?token={token}",
+        minutes=settings.RESET_PASSWORD_TOKEN_EXPIRE_MINUTES,
+    )
+    await sender.send(to, "Reset password", body)
+
+
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
     await session.execute(
         update(RefreshTokenModel)

@@ -15,20 +15,25 @@ from wood.auth.exceptions import (
 from wood.auth.oauth.base import OAuthError
 from wood.auth.schemas import (
     EmailTokenRequest,
+    ForgotPasswordRequest,
     OAuthLoginRequest,
     RefreshRequest,
+    ResetPasswordRequest,
     TokenPair,
     UserCreate,
 )
 from wood.auth.service import (
     authenticate,
+    create_password_reset_token,
     create_verification_token,
     get_or_create_oauth_user,
     issue_tokens,
     logout_all_sessions,
     logout_session,
     register_user,
+    reset_password,
     rotate_refresh_token,
+    send_password_reset_email,
     send_verification_email,
     verify_email,
 )
@@ -217,3 +222,37 @@ async def resend_verification_email(
             detail="Email is already verified",
         ) from e
     background_tasks.add_task(send_verification_email, sender, user.email, token)
+
+
+@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+async def forgot_password(
+    session: SessionDep,
+    data: ForgotPasswordRequest,
+    sender: EmailSenderDep,
+    background_tasks: BackgroundTasks,
+) -> None:
+    # Завжди 202, щоб відповідь не видавала чий акаунт
+    token = await create_password_reset_token(session, data.email)
+    if token is not None:
+        background_tasks.add_task(send_password_reset_email, sender, data.email, token)
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/reset-password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid or expired token"},
+    },
+)
+async def confirm_password_reset(
+    session: SessionDep,
+    data: ResetPasswordRequest,
+) -> None:
+    try:
+        await reset_password(session, data.token, data.new_password)
+    except InvalidEmailTokenError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired token",
+        ) from e

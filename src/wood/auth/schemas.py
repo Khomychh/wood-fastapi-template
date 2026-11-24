@@ -51,3 +51,25 @@ class PasswordChangeRequest(BaseModel):
 
 class EmailTokenRequest(BaseModel):
     token: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value: Any) -> Any:
+        """Clean and normalize email address before validation."""
+        if isinstance(value, str):
+            return normalize_email(value)
+        return value
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str = Field(repr=False)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return validate_password_strength(value)

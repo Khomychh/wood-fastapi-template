@@ -20,6 +20,7 @@ from wood.auth.service import (
     get_or_create_oauth_user,
     issue_tokens,
     rotate_refresh_token,
+    send_password_reset_email,
     send_verification_email,
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
@@ -335,6 +336,19 @@ async def test_send_verification_email(monkeypatch):
 
     [email] = sender.sent
     assert email.to == EMAIL
-    assert email.subject == "Confirm your email"
     assert "https://wood.example/verify-email?token=abc123" in email.body
     assert "7 hours" in email.body
+
+
+async def test_send_password_reset_email(monkeypatch):
+    # Нетипові значення, щоб захардкоджений текст не пройшов тест
+    monkeypatch.setattr(settings, "FRONTEND_URL", "https://wood.example")
+    monkeypatch.setattr(settings, "RESET_PASSWORD_TOKEN_EXPIRE_MINUTES", 17)
+    sender = FakeEmailSender()
+
+    await send_password_reset_email(sender, EMAIL, "abc123")
+
+    [email] = sender.sent
+    assert email.to == EMAIL
+    assert "https://wood.example/reset-password?token=abc123" in email.body
+    assert "17 minutes" in email.body

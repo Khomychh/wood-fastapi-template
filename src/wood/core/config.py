@@ -10,14 +10,17 @@ class Settings(BaseSettings):
     DATABASE_URL: str
 
     SECRET_KEY: SecretStr
+
+    GOOGLE_CLIENT_ID: str | None = None
+
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     REFRESH_SESSION_MAX_DAYS: int = 90  # Абсолютна межа сесії
 
-    GOOGLE_CLIENT_ID: str | None = None
+    VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
+    RESET_PASSWORD_TOKEN_EXPIRE_MINUTES: int = 30
 
     FRONTEND_URL: str = "http://localhost:3000"
-    VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
 
     EMAIL_FROM: str = "Wood <noreply@wood.local>"
     SMTP_HOST: str = "localhost"
