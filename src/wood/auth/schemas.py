@@ -17,7 +17,12 @@ class RefreshRequest(BaseModel):
 
 
 class OAuthLoginRequest(BaseModel):
-    token: str
+    code: str
+    # RFC 7636: 43-128 символів з набору [A-Za-z0-9-._~]
+    code_verifier: str = Field(
+        min_length=43, max_length=128, pattern=r"^[A-Za-z0-9._~-]+$", repr=False
+    )
+    redirect_uri: str
 
 
 class UserCreate(BaseModel):

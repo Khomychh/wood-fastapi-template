@@ -19,6 +19,7 @@ class OAuthUserInfo:
 class OAuthProvider(Protocol):
     name: str
 
-    async def get_user_info(self, token: str) -> OAuthUserInfo:
-        """Перевіряє токен від клієнта і повертає дані юзера. Кидає OAuthError, якщо токен не валідний"""
-        ...
+    async def exchange_code(
+        self, *, code: str, code_verifier: str, redirect_uri: str
+    ) -> OAuthUserInfo:
+        """Обмінює authorization code на дані юзера. Кидає OAuthError, якщо провайдер не підтвердив особу"""

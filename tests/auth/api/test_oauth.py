@@ -1,4 +1,5 @@
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select, update
 
 from tests.helpers import EMAIL, count
@@ -12,7 +13,9 @@ from wood.main import app
 from wood.users.models import UserModel
 
 URL = "/auth/oauth/google"
-GOOD_TOKEN = "good_token"
+GOOD_CODE = "good_code"
+CODE_VERIFIER = "v" * 43
+REDIRECT_URI = "http://localhost:3000/auth/google/callback"
 SUB = "good-sub-1"
 
 
@@ -27,9 +30,15 @@ class FakeProvider:
             email_verified=True,
         )
 
-    async def get_user_info(self, token: str) -> OAuthUserInfo:
-        if token != GOOD_TOKEN:
-            raise OAuthError("Invalid token")
+    async def exchange_code(
+        self, *, code: str, code_verifier: str, redirect_uri: str
+    ) -> OAuthUserInfo:
+        if (code, code_verifier, redirect_uri) != (
+            GOOD_CODE,
+            CODE_VERIFIER,
+            REDIRECT_URI,
+        ):
+            raise OAuthError("Invalid code")
         return self.info
 
 
@@ -40,8 +49,15 @@ def fake_provider(client):
     return provider
 
 
-async def oauth_login(client, token: str = GOOD_TOKEN, url: str = URL):
-    return await client.post(url, json={"token": token})
+async def oauth_login(client, code: str = GOOD_CODE, url: str = URL):
+    return await client.post(
+        url,
+        json={
+            "code": code,
+            "code_verifier": CODE_VERIFIER,
+            "redirect_uri": REDIRECT_URI,
+        },
+    )
 
 
 async def test_creates_user_returns_tokens(client, session, fake_provider):
@@ -97,25 +113,34 @@ def clear_providers_cache():
     get_oauth_providers.cache_clear()
 
 
-def test_google_registered_when_client_id_set(monkeypatch, clear_providers_cache):
+def test_google_registered_when_configured(monkeypatch, clear_providers_cache):
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "my-client-id")
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", SecretStr("my-secret"))
     google = get_oauth_providers()["google"]
     assert isinstance(google, GoogleProvider)
     assert google.client_id == "my-client-id"
+    assert google.client_secret == "my-secret"
 
 
-async def test_google_disabled_without_client_id(
-    client, monkeypatch, clear_providers_cache
+@pytest.mark.parametrize(
+    ("client_id", "client_secret"),
+    [(None, SecretStr("my-secret")), ("my-client-id", None)],
+)
+async def test_google_disabled_without_credentials(
+    client, monkeypatch, clear_providers_cache, client_id, client_secret
 ):
     # noinspection PyUnresolvedReferences
-    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", None)
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", client_id)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", client_secret)
     assert get_oauth_providers() == {}
     r = await oauth_login(client)
     assert r.status_code == 404
 
 
-async def test_invalid_token(client, session, fake_provider):
-    r = await oauth_login(client, token="bad-token")
+async def test_invalid_code(client, session, fake_provider):
+    r = await oauth_login(client, code="bad-code")
     assert r.status_code == 401
     assert await count(session, UserModel) == 0

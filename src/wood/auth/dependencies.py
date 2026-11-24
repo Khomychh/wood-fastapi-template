@@ -78,8 +78,10 @@ AdminUser = Annotated[UserModel, Depends(require_groups(UserGroupEnum.ADMIN))]
 @lru_cache  # Потрібно, бо PyJWKClient всередині GoogleProvider кешує ключі Google
 def get_oauth_providers() -> dict[str, OAuthProvider]:
     providers: dict[str, OAuthProvider] = {}
-    if settings.GOOGLE_CLIENT_ID:
-        providers["google"] = GoogleProvider(settings.GOOGLE_CLIENT_ID)
+    if settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET:
+        providers["google"] = GoogleProvider(
+            settings.GOOGLE_CLIENT_ID, settings.GOOGLE_CLIENT_SECRET.get_secret_value()
+        )
     return providers
 
 

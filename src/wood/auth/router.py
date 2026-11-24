@@ -133,7 +133,7 @@ async def refresh(session: SessionDep, data: RefreshRequest):
     "/oauth/{provider}",
     response_model=TokenPair,
     responses={
-        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid OAuth token"},
+        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid authorization code"},
         status.HTTP_403_FORBIDDEN: {
             "description": "Email is not verified or user is inactive"
         },
@@ -146,12 +146,16 @@ async def oauth_login(
     data: OAuthLoginRequest,
 ):
     try:
-        info = await oauth_provider.get_user_info(data.token)
+        info = await oauth_provider.exchange_code(
+            code=data.code,
+            code_verifier=data.code_verifier,
+            redirect_uri=data.redirect_uri,
+        )
         user = await get_or_create_oauth_user(session, info)
     except OAuthError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid OAuth token",
+            detail="Invalid authorization code",
         ) from e
     except EmailNotVerifiedError as e:
         raise HTTPException(
