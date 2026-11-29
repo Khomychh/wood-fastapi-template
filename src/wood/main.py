@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from wood.auth.router import router as auth_router
 from wood.core.logging import setup_logging
+from wood.core.rate_limit import RateLimitExceededError, rate_limit_exceeded_handler
 from wood.users.router import router as users_router
 
 
@@ -14,7 +15,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Wood API", lifespan=lifespan)
+app = FastAPI(
+    title="Wood API",
+    lifespan=lifespan,
+)
+# noinspection PyTypeChecker
+app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)
 
 app.include_router(auth_router)
 app.include_router(users_router)

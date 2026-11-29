@@ -2,7 +2,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select, update
 
-from tests.helpers import EMAIL, count
+from tests.helpers import EMAIL, count, until_rate_limited
 from wood.auth.dependencies import get_oauth_providers
 from wood.auth.models import OAuthAccountModel
 from wood.auth.oauth.base import OAuthError, OAuthUserInfo
@@ -144,3 +144,7 @@ async def test_invalid_code(client, session, fake_provider):
     r = await oauth_login(client, code="bad-code")
     assert r.status_code == 401
     assert await count(session, UserModel) == 0
+
+
+async def test_oauth_rate_limited(client, fake_provider):
+    await until_rate_limited(lambda _: oauth_login(client, code="bad-code"))

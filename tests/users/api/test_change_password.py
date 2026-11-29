@@ -1,6 +1,14 @@
 from sqlalchemy import update
 
-from tests.helpers import EMAIL, PASSWORD, assert_unauthorized, bearer, login, refresh
+from tests.helpers import (
+    EMAIL,
+    PASSWORD,
+    assert_unauthorized,
+    bearer,
+    login,
+    refresh,
+    until_rate_limited,
+)
 from wood.users.models import UserModel
 
 URL = "/users/me/password"
@@ -110,3 +118,9 @@ async def test_change_password_can_keep_other_sessions(client, auth_headers):
 
     r = await refresh(client, other_device["refresh_token"])
     assert r.status_code == 200
+
+
+async def test_change_password_rate_limited(client, auth_headers):
+    await until_rate_limited(
+        lambda _: change(client, auth_headers, current="Wr0ng!pass")
+    )

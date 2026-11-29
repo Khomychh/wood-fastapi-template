@@ -1,4 +1,4 @@
-from tests.helpers import assert_unauthorized, token_from_email
+from tests.helpers import assert_unauthorized, token_from_email, until_rate_limited
 
 URL = "/auth/verify-email/resend"
 
@@ -27,3 +27,7 @@ async def test_resend_when_already_verified(client, auth_headers, email_sender):
 
 async def test_resend_without_token(client):
     assert_unauthorized(await client.post(URL))
+
+
+async def test_resend_rate_limited(client, auth_headers):
+    await until_rate_limited(lambda _: client.post(URL, headers=auth_headers))

@@ -39,8 +39,9 @@ from wood.auth.service import (
     verify_email,
 )
 from wood.auth.tokens import InvalidTokenError
-from wood.core.dependencies import EmailSenderDep, SessionDep
-from wood.users.schemas import UserRead
+from wood.core.dependencies import EmailSenderDep, SessionDep, rate_limit
+from wood.core.rate_limit import check_rate_limit
+from wood.users.schemas import UserRead, normalize_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -50,6 +51,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("10/hour"))],
     response_model=UserRead,
     responses={
         status.HTTP_409_CONFLICT: {
@@ -79,6 +81,7 @@ async def register(
 # noinspection PyTypeChecker
 @router.post(
     "/login",
+    dependencies=[Depends(rate_limit("10/minute"))],
     response_model=TokenPair,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
@@ -88,6 +91,9 @@ async def register(
 async def login(
     session: SessionDep, form: Annotated[OAuth2PasswordRequestForm, Depends()]
 ):
+    # Перебір пароля одного акаунта з багатьох IP
+    await check_rate_limit("5/minute", "login", normalize_email(form.username))
+
     try:
         user = await authenticate(session, form.username, form.password)
     except InvalidCredentialsError as e:
@@ -133,6 +139,7 @@ async def refresh(session: SessionDep, data: RefreshRequest):
 # noinspection PyTypeChecker
 @router.post(
     "/oauth/{provider}",
+    dependencies=[Depends(rate_limit("10/minute"))],
     response_model=TokenPair,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid authorization code"},
@@ -216,6 +223,7 @@ async def confirm_email(session: SessionDep, data: EmailTokenRequest) -> None:
 # noinspection PyTypeChecker
 @router.post(
     "/verify-email/resend",
+    dependencies=[Depends(rate_limit("5/hour"))],
     status_code=status.HTTP_202_ACCEPTED,
     responses={
         **CURRENT_USER_RESPONSES,
@@ -238,13 +246,20 @@ async def resend_verification_email(
     background_tasks.add_task(send_verification_email, sender, user.email, token)
 
 
-@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/forgot-password",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit("10/hour"))],
+)
 async def forgot_password(
     session: SessionDep,
     data: ForgotPasswordRequest,
     sender: EmailSenderDep,
     background_tasks: BackgroundTasks,
 ) -> None:
+    # Листи на одну адресу з багатьох IP
+    await check_rate_limit("3/hour", "forgot_password", data.email)
+
     # Завжди 202, щоб відповідь не видавала чий акаунт
     token = await create_password_reset_token(session, data.email)
     if token is not None:

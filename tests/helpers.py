@@ -1,10 +1,12 @@
 """Спільні константи й функції для тестів. Фікстури — у conftest.py."""
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import jwt
+from httpx import Response
 from sqlalchemy import func, select
 
 from wood.auth.models import RefreshTokenModel
@@ -103,3 +105,15 @@ def token_from_email(email: SentEmail) -> str:
     match = re.search(r"token=([\w-]+)", email.body)
     assert match is not None
     return match.group(1)
+
+
+async def until_rate_limited(
+    send: Callable[[int], Awaitable[Response]], max_requests: int = 100
+) -> None:
+    """Шле запити, поки не отримає 429"""
+    for i in range(max_requests):
+        r = await send(i)
+        if r.status_code == 429:
+            assert int(r.headers["Retry-After"]) > 0
+            return
+    raise AssertionError(f"No 429 after {max_requests} requests")

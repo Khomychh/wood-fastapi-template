@@ -5,7 +5,7 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, PASSWORD
+from tests.helpers import EMAIL, PASSWORD, until_rate_limited
 from wood.auth.passwords import verify_password
 from wood.auth.tokens import TokenType, decode_token
 from wood.users.models import UserModel
@@ -130,6 +130,23 @@ async def test_login_oauth_only_user_runs_dummy_hash(client, oauth_only, monkeyp
 
     await login_response(client)
     assert calls == [PASSWORD]
+
+
+async def test_login_rate_limited_by_ip(client):
+    await until_rate_limited(
+        lambda i: login_response(client, username=f"user{i}@example.com")
+    )
+
+
+async def test_login_rate_limited_by_email(client):
+    # Регістр різний, а лічильник один: інакше ліміт обходиться зміною регістру
+    await until_rate_limited(
+        lambda i: login_response(client, username=EMAIL.upper() if i % 2 else EMAIL)
+    )
+
+    # Інший email з тієї ж IP ще проходить, тож заблоковано саме email
+    r = await login_response(client, username="other@example.com")
+    assert r.status_code == 401
 
 
 # Не буду робити тести від timing attack, бо вони не стабільні, і залежать від машини

@@ -1,10 +1,10 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser
 from wood.auth.exceptions import InvalidCredentialsError
 from wood.auth.schemas import PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
-from wood.core.dependencies import SessionDep
+from wood.core.dependencies import SessionDep, rate_limit
 from wood.users.schemas import UserRead
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -19,6 +19,8 @@ async def read_me(user: CurrentUser):
 @router.post(
     "/me/password",
     response_model=TokenPair,
+    # Захист від перебору поточного пароля з украденим access-токеном
+    dependencies=[Depends(rate_limit("5/minute"))],
     responses={
         **CURRENT_USER_RESPONSES,
         status.HTTP_400_BAD_REQUEST: {"description": "Current password is incorrect"},

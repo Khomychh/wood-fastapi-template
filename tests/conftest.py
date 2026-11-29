@@ -16,6 +16,7 @@ from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login
 from wood.core.config import settings
 from wood.core.db import Base, get_session
 from wood.core.email import get_email_sender
+from wood.core.rate_limit import storage as rate_limit_storage
 from wood.main import app
 from wood.models import UserGroupModel
 from wood.users.models import UserGroupEnum
@@ -102,3 +103,9 @@ async def auth_headers(client, registered) -> dict[str, str]:
 @pytest.fixture
 def email_sender() -> FakeEmailSender:
     return FakeEmailSender()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def reset_rate_limits() -> None:
+    """Усі запити в тестах ідуть з однієї IP, тож кожен тест починає з нуля"""
+    await rate_limit_storage.reset()

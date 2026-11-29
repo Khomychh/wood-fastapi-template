@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import select
 
-from tests.helpers import token_from_email
+from tests.helpers import token_from_email, until_rate_limited
 from wood.auth.passwords import verify_password
 from wood.users.models import UserModel
 
@@ -82,3 +82,9 @@ async def test_register_sends_verification_email(client, email_sender):
     [email] = email_sender.sent
     assert email.to == VALID["email"]
     assert token_from_email(email)
+
+
+async def test_register_rate_limited(client):
+    await until_rate_limited(
+        lambda i: client.post(URL, json={**VALID, "email": f"user{i}@example.com"})
+    )
