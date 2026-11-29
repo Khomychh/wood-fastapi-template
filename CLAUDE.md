@@ -18,6 +18,7 @@
 - Сервіси кидають доменні винятки, HTTPException — тільки в `router.py` і `dependencies.py`.
 - Нову модель обов'язково додай у реєстр `src/wood/models.py`, інакше її не побачать Alembic і тести.
 - `profile` має `lazy="raise"` — завантажуй через `selectinload`.
+- Логи: `logger = logging.getLogger(__name__)`, поля — через `extra=`. Користувача позначай лише `user_id`. Паролі, токени, секрети й email не логуй ніколи.
 - Тести повторюють структуру src: `tests/<домен>/test_<модуль>.py`, endpoint'и — `tests/<домен>/api/test_<endpoint>.py`. Спільне — у `tests/helpers.py`, фікстури — у `conftest.py`. Тест-файли не імпортують один одного.
 - Коментарі й docstring — українською. Мої коментарі не видаляй.
 

@@ -46,7 +46,7 @@ class GoogleProvider:
             raise OAuthError("Google token endpoint is unavailable") from e
 
         if response.status_code != httpx.codes.OK:
-            raise OAuthError("Google rejected the authorization code")
+            raise OAuthError(f"Google rejected the authorization code: {response.text}")
 
         id_token = response.json().get("id_token")
         if not id_token:

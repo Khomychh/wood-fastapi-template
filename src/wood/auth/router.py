@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
@@ -41,6 +42,7 @@ from wood.auth.tokens import InvalidTokenError
 from wood.core.dependencies import EmailSenderDep, SessionDep
 from wood.users.schemas import UserRead
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -153,6 +155,14 @@ async def oauth_login(
         )
         user = await get_or_create_oauth_user(session, info)
     except OAuthError as e:
+        logger.warning(
+            "Login failed",
+            extra={
+                "method": oauth_provider.name,
+                "reason": "oauth_error",
+                "error": str(e),
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authorization code",

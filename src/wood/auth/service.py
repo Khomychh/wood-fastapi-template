@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
@@ -41,6 +42,8 @@ from wood.core.email import EmailSender, render_email
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
+logger = logging.getLogger(__name__)
+
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
     hashed = await asyncio.to_thread(hash_password, data.password)
@@ -60,6 +63,7 @@ async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
         await session.rollback()
         raise UserAlreadyExistsError(data.email) from e
 
+    logger.info("User registered", extra={"user_id": user.id})
     return user
 
 
@@ -88,7 +92,13 @@ async def change_password(
     if logout_other_devices:
         await _revoke_all_refresh_tokens(session, user.id)
     # issue_tokens комітить і новий пароль, і відкликання, і новий токен разом
-    return await issue_tokens(session, user.id)
+    tokens = await issue_tokens(session, user.id)
+    logger.info(
+        "Password changed",
+        extra={"user_id": user.id, "logout_other_devices": logout_other_devices},
+    )
+
+    return tokens
 
 
 async def authenticate(session: AsyncSession, email: str, password: str) -> UserModel:
@@ -99,22 +109,29 @@ async def authenticate(session: AsyncSession, email: str, password: str) -> User
 
     if user is None or user.hashed_password is None:
         await asyncio.to_thread(verify_dummy_password, password)
+        if user is None:
+            _log_login_failed("password", "unknown_email")
+        else:
+            _log_login_failed("password", "no_password", user_id=user.id)
         raise InvalidCredentialsError
 
     ok, new_hash = await asyncio.to_thread(
         verify_and_update_password, password, user.hashed_password
     )
     if not ok:
+        _log_login_failed("password", "wrong_password", user_id=user.id)
         raise InvalidCredentialsError
 
     if new_hash is not None:
         user.hashed_password = new_hash
 
     if not user.is_active:
+        _log_login_failed("password", "inactive", user_id=user.id)
         raise InactiveUserError
 
     user.last_login_at = datetime.now(UTC)
     await session.commit()
+    _log_login_successful("password", user.id)
     return user
 
 
@@ -135,10 +152,12 @@ async def get_or_create_oauth_user(
     if user is not None:
         # Якщо користувач за його OAuth-даними вже існує, перевіряємо чи він активний
         if not user.is_active:
+            _log_login_failed(info.provider, "inactive", user_id=user.id)
             raise InactiveUserError
     else:
         # Якщо користувача немає, то створюємо нового користувача
         if not info.email_verified:
+            _log_login_failed(info.provider, "email_not_verified")
             raise EmailNotVerifiedError
 
         # Перевіряємо чи користувач з таким email вже існує у нас
@@ -158,6 +177,7 @@ async def get_or_create_oauth_user(
         else:
             # якщо користувач з таким email вже існує, то перевіряємо чи він активний
             if not user.is_active:
+                _log_login_failed(info.provider, "inactive", user_id=user.id)
                 raise InactiveUserError
             if not user.is_verified:
                 user.is_verified = True
@@ -165,6 +185,10 @@ async def get_or_create_oauth_user(
                 # Акаунт міг створити хтось інший — забираємо в нього всі способи входу
                 user.hashed_password = None
                 await _revoke_all_refresh_tokens(session, user.id)
+                logger.warning(
+                    "Unverified account taken over via OAuth",
+                    extra={"user_id": user.id, "provider": info.provider},
+                )
 
         session.add(
             OAuthAccountModel(
@@ -174,6 +198,7 @@ async def get_or_create_oauth_user(
 
     user.last_login_at = datetime.now(UTC)
     await session.commit()
+    _log_login_successful(info.provider, user.id)
     return user
 
 
@@ -223,6 +248,10 @@ async def rotate_refresh_token(session: AsyncSession, refresh_token: str) -> Tok
     if stored.revoked_at is not None:
         await _revoke_all_refresh_tokens(session, stored.user_id)
         await session.commit()
+        logger.warning(
+            "Refresh token reuse detected, all sessions revoked",
+            extra={"user_id": stored.user_id},
+        )
         raise InvalidTokenError("Refresh token reuse detected")
 
     if datetime.now(UTC) >= _session_deadline(stored.session_started_at):
@@ -261,6 +290,10 @@ async def logout_all_sessions(session: AsyncSession, user_id: int) -> None:
     """Відкликає всі refresh-токени користувача, тобто завершує всі сесії"""
     await _revoke_all_refresh_tokens(session, user_id)
     await session.commit()
+    logger.info(
+        "All sessions revoked",
+        extra={"user_id": user_id},
+    )
 
 
 async def create_verification_token(session: AsyncSession, user: UserModel) -> str:
@@ -324,6 +357,7 @@ async def reset_password(session: AsyncSession, token: str, new_password: str) -
         .values(used_at=datetime.now(UTC))
     )
     await session.commit()
+    logger.info("Password reset", extra={"user_id": user_id})
 
 
 async def send_password_reset_email(sender: EmailSender, to: str, token: str) -> None:
@@ -333,6 +367,17 @@ async def send_password_reset_email(sender: EmailSender, to: str, token: str) ->
         minutes=settings.RESET_PASSWORD_TOKEN_EXPIRE_MINUTES,
     )
     await sender.send(to, "Reset password", body)
+
+
+def _log_login_successful(method: str, user_id: int) -> None:
+    logger.info("Login succeeded", extra={"method": method, "user_id": user_id})
+
+
+def _log_login_failed(method: str, reason: str, user_id: int | None = None) -> None:
+    """method - "password" або назва OAuth-провайдера"""
+    logger.warning(
+        "Login failed", extra={"method": method, "reason": reason, "user_id": user_id}
+    )
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:

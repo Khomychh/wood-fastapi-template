@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Annotated, Any
@@ -11,6 +12,8 @@ from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
 from wood.core.dependencies import SessionDep
 from wood.users.models import UserGroupEnum, UserModel
+
+logger = logging.getLogger(__name__)
 
 # Dependency. дістає токен із заголовка Authorization: Bearer і віддає його рядком
 # не перевіряє його
@@ -61,6 +64,13 @@ def require_groups(
     async def dependency(user: CurrentUser) -> UserModel:
         if user.is_superuser or user.group.name in groups:
             return user
+        logger.warning(
+            "Permission denied",
+            extra={
+                "user_id": user.id,
+                "required_groups": [g.value for g in groups],
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not enough permissions",
