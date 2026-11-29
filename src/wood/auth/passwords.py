@@ -1,5 +1,5 @@
-import re
-import string
+from functools import cache
+from importlib.resources import files
 
 from pwdlib import PasswordHash
 from pydantic_core import PydanticCustomError
@@ -9,7 +9,8 @@ from pydantic_core import PydanticCustomError
 password_hasher = PasswordHash.recommended()
 
 
-MIN_PASSWORD_LENGTH = 8
+# NIST SP 800-63B-4: мінімум 15, коли пароль — єдиний спосіб входу (без MFA)
+MIN_PASSWORD_LENGTH = 15
 MAX_PASSWORD_LENGTH = 128
 
 _DUMMY_HASH = password_hasher.hash("dummy-password-for-timing")
@@ -36,6 +37,8 @@ def verify_dummy_password(raw_password: str) -> bool:
 
 
 def validate_password_strength(password: str) -> str:
+    # NIST SP 800-63B: важить довжина й те, що пароля немає серед поширених.
+    # Вимог до складу (великі літери, цифри, спецсимволи) немає, пробіли дозволені
     if len(password) < MIN_PASSWORD_LENGTH:
         raise PydanticCustomError(
             "password_too_short",
@@ -48,28 +51,15 @@ def validate_password_strength(password: str) -> str:
             "Password must be at most {max_length} characters long",
             {"max_length": MAX_PASSWORD_LENGTH},
         )
-    if any(ch.isspace() for ch in password):
+    if password.casefold() in _common_passwords():
         raise PydanticCustomError(
-            "password_has_whitespace", "Password must not contain whitespace"
-        )
-    if not re.search(r"[a-z]", password):
-        raise PydanticCustomError(
-            "password_no_lowercase",
-            "Password must contain at least one lowercase letter",
-        )
-    if not re.search(r"[A-Z]", password):
-        raise PydanticCustomError(
-            "password_no_uppercase",
-            "Password must contain at least one uppercase letter",
-        )
-    if not re.search(r"\d", password):
-        raise PydanticCustomError(
-            "password_no_digit", "Password must contain at least one digit"
-        )
-    if not any(ch in string.punctuation for ch in password):
-        raise PydanticCustomError(
-            "password_no_special",
-            "Password must contain at least one special character ({special})",
-            {"special": string.punctuation},
+            "password_too_common", "This password is too common, choose another one"
         )
     return password
+
+
+@cache
+def _common_passwords() -> frozenset[str]:
+    """Поширені паролі з витоків (список NCSC, 100 тис.), не коротші за мінімум"""
+    text = files("wood.auth").joinpath("common_passwords.txt").read_text("utf-8")
+    return frozenset(text.splitlines())

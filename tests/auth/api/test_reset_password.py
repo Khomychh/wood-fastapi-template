@@ -15,7 +15,7 @@ from tests.helpers import (
 from wood.auth.models import EmailTokenModel
 
 URL = "/auth/reset-password"
-NEW_PASSWORD = "N3w!password"
+NEW_PASSWORD = "bright cedar lantern"
 
 
 async def request_reset(client, email_sender) -> str:
@@ -70,7 +70,9 @@ async def test_reset_password_invalidates_older_links(client, registered, email_
     r = await client.post(URL, json={"token": second, "new_password": NEW_PASSWORD})
     assert r.status_code == 204
 
-    r = await client.post(URL, json={"token": first, "new_password": "An0ther!pass"})
+    r = await client.post(
+        URL, json={"token": first, "new_password": "another long password"}
+    )
     assert_error(r, 400, "invalid_email_token")
 
 

@@ -44,7 +44,7 @@ class UserCreate(BaseModel):
 
 
 class PasswordChangeRequest(BaseModel):
-    current_password: str | None = Field(default=None, repr=False)
+    current_password: str = Field(repr=False)
     new_password: str = Field(repr=False)
     logout_other_devices: bool = True
 

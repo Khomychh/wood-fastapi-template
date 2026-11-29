@@ -3,9 +3,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wood.auth.router import router as auth_router
+from wood.core.config import settings
 from wood.core.errors import http_exception_handler, validation_exception_handler
 from wood.core.logging import setup_logging
 from wood.core.rate_limit import RateLimitExceededError, rate_limit_exceeded_handler
@@ -28,6 +30,16 @@ app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 # noinspection PyTypeChecker
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
+
+# Фронтенд на іншому домені. Токени йдуть у заголовку, не в cookie, тож credentials не потрібні
+# noinspection PyTypeChecker
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.FRONTEND_URL],
+    allow_methods=["*"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After"],  # Щоб фронтенд бачив, скільки чекати після 429
+)
 
 app.include_router(auth_router)
 app.include_router(users_router)

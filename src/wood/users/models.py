@@ -67,9 +67,7 @@ class UserModel(TimestampMixin, Base):
     group: Mapped[UserGroupModel] = relationship(back_populates="users", lazy="joined")
 
     def __repr__(self) -> str:
-        return (
-            f"<UserModel(id={self.id}, email={self.email}, is_active={self.is_active})>"
-        )
+        return f"<UserModel(id={self.id}, is_active={self.is_active})>"
 
     @validates("email")
     def validate_email(self, key, value) -> str:

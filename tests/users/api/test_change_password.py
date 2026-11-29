@@ -13,7 +13,7 @@ from tests.helpers import (
 from wood.users.models import UserModel
 
 URL = "/users/me/password"
-NEW_PASSWORD = "N3w!password"
+NEW_PASSWORD = "bright cedar lantern"
 
 
 async def change(
@@ -48,12 +48,12 @@ async def test_wrong_current_password(client, auth_headers):
 
 async def test_missing_current_password(client, auth_headers):
     r = await change(client, auth_headers, current=None)
-    assert r.status_code == 400
+    assert r.status_code == 422
 
     assert await login_status(client, PASSWORD) == 200
 
 
-async def test_user_without_password_sets_password(
+async def test_user_without_password_cannot_set_password(
     client, session, registered, auth_headers
 ):
     # Так виглядає користувач, який увійшов, наприклад через Google
@@ -66,10 +66,11 @@ async def test_user_without_password_sets_password(
     await session.commit()
     assert await login_status(client, PASSWORD) == 401
 
-    r = await change(client, auth_headers, current=None)
-    assert r.status_code == 200
+    # Перший пароль — лише через лист, не з самим access-токеном
+    r = await change(client, auth_headers, current="anything at all")
+    assert_error(r, 400, "password_not_set")
 
-    assert await login_status(client, NEW_PASSWORD) == 200
+    assert await login_status(client, NEW_PASSWORD) == 401
 
 
 async def test_weak_new_password(client, auth_headers):

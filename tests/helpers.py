@@ -15,7 +15,7 @@ from wood.core.config import settings
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 
 EMAIL = "login@example.com"
-PASSWORD = "Str0ng!pass"
+PASSWORD = "quiet maple river"
 
 
 async def make_user(

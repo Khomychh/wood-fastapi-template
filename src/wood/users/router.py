@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, status
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser
-from wood.auth.exceptions import InvalidCredentialsError
+from wood.auth.exceptions import InvalidCredentialsError, PasswordNotSetError
 from wood.auth.schemas import PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
 from wood.core.dependencies import SessionDep, rate_limit
@@ -24,7 +24,9 @@ async def read_me(user: CurrentUser):
     dependencies=[Depends(rate_limit("5/minute"))],
     responses={
         **CURRENT_USER_RESPONSES,
-        status.HTTP_400_BAD_REQUEST: {"description": "Current password is incorrect"},
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "Current password is incorrect or password not set"
+        },
     },
 )
 async def update_password(
@@ -43,4 +45,10 @@ async def update_password(
             status_code=status.HTTP_400_BAD_REQUEST,
             code="invalid_current_password",
             detail="Current password is incorrect",
+        ) from e
+    except PasswordNotSetError as e:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="password_not_set",
+            detail="Password not set, use password reset to set one",
         ) from e

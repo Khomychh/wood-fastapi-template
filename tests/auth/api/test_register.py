@@ -8,7 +8,7 @@ from wood.users.models import UserModel
 URL = "/auth/register"
 VALID = {
     "email": "test@example.com",
-    "password": "Str0ng!pass",
+    "password": "tall pine forest trail",
 }
 
 
@@ -29,13 +29,10 @@ async def test_register_success(client, session):
 @pytest.mark.parametrize(
     ("password", "error_type"),
     [
-        pytest.param("weak", "password_too_short", id="too-short"),
-        pytest.param("Str0ng!" + "a" * 128, "password_too_long", id="too-long"),
-        pytest.param("STR0NG!PASS", "password_no_lowercase", id="no-lowercase"),
-        pytest.param("str0ng!pass", "password_no_uppercase", id="no-uppercase"),
-        pytest.param("Strong!pass", "password_no_digit", id="no-digit"),
-        pytest.param("Str0ngpass1", "password_no_special", id="no-special"),
-        pytest.param("Str0ng! pass1", "password_has_whitespace", id="whitespace"),
+        pytest.param("a" * 14, "password_too_short", id="too-short"),
+        pytest.param("a" * 129, "password_too_long", id="too-long"),
+        pytest.param("1q2w3e4r5t6y7u8i9o0p", "password_too_common", id="common"),
+        pytest.param("1Q2W3E4R5T6Y7U8I9O0P", "password_too_common", id="common-case"),
     ],
 )
 async def test_register_weak_password(client, password, error_type):
@@ -44,6 +41,12 @@ async def test_register_weak_password(client, password, error_type):
     [error] = r.json()["detail"]
     assert error["loc"] == ["body", "password"]
     assert error["type"] == error_type
+
+
+async def test_register_accepts_passphrase(client):
+    # Без вимог до складу: малі літери й пробіли — нормальний пароль
+    r = await client.post(URL, json={**VALID, "password": "only lowercase and spaces"})
+    assert r.status_code == 201
 
 
 @pytest.mark.parametrize(

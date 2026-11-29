@@ -20,3 +20,7 @@ class EmailAlreadyVerifiedError(Exception):
 
 class InvalidEmailTokenError(Exception):
     pass
+
+
+class PasswordNotSetError(Exception):
+    pass

@@ -14,6 +14,7 @@ from wood.auth.exceptions import (
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailTokenError,
+    PasswordNotSetError,
     UserAlreadyExistsError,
 )
 from wood.auth.models import (
@@ -70,7 +71,7 @@ async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
 async def change_password(
     session: AsyncSession,
     user: UserModel,
-    current_password: str | None,
+    current_password: str,
     new_password: str,
     *,
     logout_other_devices: bool = True,
@@ -79,14 +80,16 @@ async def change_password(
 
     Повертає нову пару токенів, щоб поточний пристрій лишився залогіненим
     """
-    if user.hashed_password is not None:
-        if current_password is None:
-            raise InvalidCredentialsError
-        ok = await asyncio.to_thread(
-            verify_password, current_password, user.hashed_password
-        )
-        if not ok:
-            raise InvalidCredentialsError
+    if user.hashed_password is None:
+        # Перший пароль задається лише через лист (forgot-password).
+        # Інакше вкрадений access-токен дав би поставити свій пароль: тимчасовий доступ став би постійним,
+        # а власник, який входить через Google, цього навіть не помітив би
+        raise PasswordNotSetError
+    ok = await asyncio.to_thread(
+        verify_password, current_password, user.hashed_password
+    )
+    if not ok:
+        raise InvalidCredentialsError
 
     user.hashed_password = await asyncio.to_thread(hash_password, new_password)
     if logout_other_devices:
