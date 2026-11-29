@@ -70,9 +70,17 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def assert_unauthorized(r) -> None:
+def assert_unauthorized(r, code: str | None = None) -> None:
     assert r.status_code == 401
     assert r.headers["WWW-Authenticate"] == "Bearer"
+    if code is not None:
+        assert r.json()["code"] == code
+
+
+def assert_error(r, status_code: int, code: str) -> None:
+    """Статус і код помилки: за кодом фронтенд показує текст, тож це контракт API"""
+    assert r.status_code == status_code
+    assert r.json()["code"] == code
 
 
 async def login(client, email: str = EMAIL, password: str = PASSWORD) -> dict[str, str]:
@@ -115,5 +123,6 @@ async def until_rate_limited(
         r = await send(i)
         if r.status_code == 429:
             assert int(r.headers["Retry-After"]) > 0
+            assert r.json()["code"] == "rate_limited"
             return
     raise AssertionError(f"No 429 after {max_requests} requests")

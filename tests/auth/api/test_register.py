@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import select
 
-from tests.helpers import token_from_email, until_rate_limited
+from tests.helpers import assert_error, token_from_email, until_rate_limited
 from wood.auth.passwords import verify_password
 from wood.users.models import UserModel
 
@@ -27,20 +27,23 @@ async def test_register_success(client, session):
 
 
 @pytest.mark.parametrize(
-    "password",
+    ("password", "error_type"),
     [
-        pytest.param("weak", id="too-short"),
-        pytest.param("STR0NG!PASS", id="no-lowercase"),
-        pytest.param("str0ng!pass", id="no-uppercase"),
-        pytest.param("Strong!pass", id="no-digit"),
-        pytest.param("Str0ngpass1", id="no-special"),
-        pytest.param("Str0ng! pass1", id="whitespace"),
+        pytest.param("weak", "password_too_short", id="too-short"),
+        pytest.param("Str0ng!" + "a" * 128, "password_too_long", id="too-long"),
+        pytest.param("STR0NG!PASS", "password_no_lowercase", id="no-lowercase"),
+        pytest.param("str0ng!pass", "password_no_uppercase", id="no-uppercase"),
+        pytest.param("Strong!pass", "password_no_digit", id="no-digit"),
+        pytest.param("Str0ngpass1", "password_no_special", id="no-special"),
+        pytest.param("Str0ng! pass1", "password_has_whitespace", id="whitespace"),
     ],
 )
-async def test_register_weak_password(client, password):
+async def test_register_weak_password(client, password, error_type):
     r = await client.post(URL, json={**VALID, "password": password})
-    assert r.status_code == 422
-    assert r.json()["detail"][0]["loc"] == ["body", "password"]
+    assert_error(r, 422, "validation_error")
+    [error] = r.json()["detail"]
+    assert error["loc"] == ["body", "password"]
+    assert error["type"] == error_type
 
 
 @pytest.mark.parametrize(
@@ -58,7 +61,7 @@ async def test_register_duplicate_email(client, payload):
     assert r.status_code == 201
 
     r = await client.post(URL, json=payload)
-    assert r.status_code == 409
+    assert_error(r, 409, "user_already_exists")
 
 
 @pytest.mark.parametrize("field", ["is_verified", "is_superuser"])

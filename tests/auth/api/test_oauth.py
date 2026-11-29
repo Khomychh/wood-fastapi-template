@@ -2,7 +2,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select, update
 
-from tests.helpers import EMAIL, count, until_rate_limited
+from tests.helpers import EMAIL, assert_error, count, until_rate_limited
 from wood.auth.dependencies import get_oauth_providers
 from wood.auth.models import OAuthAccountModel
 from wood.auth.oauth.base import OAuthError, OAuthUserInfo
@@ -75,7 +75,7 @@ async def test_creates_user_returns_tokens(client, session, fake_provider):
 
 async def test_unknown_provider(client, fake_provider):
     r = await oauth_login(client, url="/auth/oauth/github")
-    assert r.status_code == 404
+    assert_error(r, 404, "unknown_oauth_provider")
 
 
 async def test_email_not_verified(client, session, fake_provider):
@@ -86,8 +86,7 @@ async def test_email_not_verified(client, session, fake_provider):
         email_verified=False,
     )
     r = await oauth_login(client)
-    assert r.status_code == 403
-    assert r.json()["detail"] == "Email is not verified"
+    assert_error(r, 403, "email_not_verified")
     assert await count(session, UserModel) == 0
 
 
@@ -97,8 +96,7 @@ async def test_inactive_user(client, session, fake_provider):
     await session.commit()
 
     r = await oauth_login(client)
-    assert r.status_code == 403
-    assert r.json()["detail"] == "User is inactive"
+    assert_error(r, 403, "user_inactive")
 
 
 async def test_empty_body(client, fake_provider):
@@ -142,7 +140,7 @@ async def test_google_disabled_without_credentials(
 
 async def test_invalid_code(client, session, fake_provider):
     r = await oauth_login(client, code="bad-code")
-    assert r.status_code == 401
+    assert_error(r, 401, "invalid_authorization_code")
     assert await count(session, UserModel) == 0
 
 

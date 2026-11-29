@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import update
 
-from tests.helpers import token_from_email
+from tests.helpers import assert_error, token_from_email
 from wood.auth.models import EmailTokenModel, EmailTokenPurpose
 
 URL = "/auth/verify-email"
@@ -25,7 +25,7 @@ async def test_verify_email_token_is_single_use(client, registered, email_sender
     assert r.status_code == 204
 
     r = await client.post(URL, json={"token": token})
-    assert r.status_code == 400
+    assert_error(r, 400, "invalid_email_token")
 
 
 async def test_verify_email_expired_token(client, session, registered, email_sender):

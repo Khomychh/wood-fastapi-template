@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser, OAuthProviderDep
@@ -40,6 +40,7 @@ from wood.auth.service import (
 )
 from wood.auth.tokens import InvalidTokenError
 from wood.core.dependencies import EmailSenderDep, SessionDep, rate_limit
+from wood.core.errors import ApiError
 from wood.core.rate_limit import check_rate_limit
 from wood.users.schemas import UserRead, normalize_email
 
@@ -68,8 +69,9 @@ async def register(
     try:
         user = await register_user(session, data)
     except UserAlreadyExistsError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_409_CONFLICT,
+            code="user_already_exists",
             detail="User with this email already exists",
         ) from e
 
@@ -97,14 +99,16 @@ async def login(
     try:
         user = await authenticate(session, form.username, form.password)
     except InvalidCredentialsError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
+            code="invalid_credentials",
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         ) from e
     except InactiveUserError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="user_inactive",
             detail="User is inactive",
         ) from e
 
@@ -124,14 +128,16 @@ async def refresh(session: SessionDep, data: RefreshRequest):
     try:
         return await rotate_refresh_token(session, data.refresh_token)
     except InvalidTokenError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
+            code="invalid_refresh_token",
             detail="Invalid refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         ) from e
     except InactiveUserError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="user_inactive",
             detail="User is inactive",
         ) from e
 
@@ -170,18 +176,21 @@ async def oauth_login(
                 "error": str(e),
             },
         )
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
+            code="invalid_authorization_code",
             detail="Invalid authorization code",
         ) from e
     except EmailNotVerifiedError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="email_not_verified",
             detail="Email is not verified",
         ) from e
     except InactiveUserError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="user_inactive",
             detail="User is inactive",
         ) from e
 
@@ -214,8 +223,9 @@ async def confirm_email(session: SessionDep, data: EmailTokenRequest) -> None:
     try:
         await verify_email(session, data.token)
     except InvalidEmailTokenError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_email_token",
             detail="Invalid or expired token",
         ) from e
 
@@ -239,8 +249,9 @@ async def resend_verification_email(
     try:
         token = await create_verification_token(session, user)
     except EmailAlreadyVerifiedError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_409_CONFLICT,
+            code="email_already_verified",
             detail="Email is already verified",
         ) from e
     background_tasks.add_task(send_verification_email, sender, user.email, token)
@@ -281,7 +292,8 @@ async def confirm_password_reset(
     try:
         await reset_password(session, data.token, data.new_password)
     except InvalidEmailTokenError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_email_token",
             detail="Invalid or expired token",
         ) from e

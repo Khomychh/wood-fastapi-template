@@ -2,6 +2,7 @@ import re
 import string
 
 from pwdlib import PasswordHash
+from pydantic_core import PydanticCustomError
 
 # Я використовую pwdlib, тому що він зручний для міграції хешів,
 # якщо ви хочете змінити алгоритм хешування, то це просто.
@@ -36,24 +37,39 @@ def verify_dummy_password(raw_password: str) -> bool:
 
 def validate_password_strength(password: str) -> str:
     if len(password) < MIN_PASSWORD_LENGTH:
-        raise ValueError(
-            f"Password must be at least {MIN_PASSWORD_LENGTH} characters long"
+        raise PydanticCustomError(
+            "password_too_short",
+            "Password must be at least {min_length} characters long",
+            {"min_length": MIN_PASSWORD_LENGTH},
         )
     if len(password) > MAX_PASSWORD_LENGTH:
-        raise ValueError(
-            f"Password must be at most {MAX_PASSWORD_LENGTH} characters long"
+        raise PydanticCustomError(
+            "password_too_long",
+            "Password must be at most {max_length} characters long",
+            {"max_length": MAX_PASSWORD_LENGTH},
         )
     if any(ch.isspace() for ch in password):
-        raise ValueError("Password must not contain whitespace")
+        raise PydanticCustomError(
+            "password_has_whitespace", "Password must not contain whitespace"
+        )
     if not re.search(r"[a-z]", password):
-        raise ValueError("Password must contain at least one lowercase letter")
+        raise PydanticCustomError(
+            "password_no_lowercase",
+            "Password must contain at least one lowercase letter",
+        )
     if not re.search(r"[A-Z]", password):
-        raise ValueError("Password must contain at least one uppercase letter")
+        raise PydanticCustomError(
+            "password_no_uppercase",
+            "Password must contain at least one uppercase letter",
+        )
     if not re.search(r"\d", password):
-        raise ValueError("Password must contain at least one digit")
+        raise PydanticCustomError(
+            "password_no_digit", "Password must contain at least one digit"
+        )
     if not any(ch in string.punctuation for ch in password):
-        raise ValueError(
-            "Password must contain at least one special character "
-            f"({string.punctuation})"
+        raise PydanticCustomError(
+            "password_no_special",
+            "Password must contain at least one special character ({special})",
+            {"special": string.punctuation},
         )
     return password

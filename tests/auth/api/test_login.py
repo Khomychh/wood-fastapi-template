@@ -5,7 +5,7 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, PASSWORD, until_rate_limited
+from tests.helpers import EMAIL, PASSWORD, assert_error, until_rate_limited
 from wood.auth.passwords import verify_password
 from wood.auth.tokens import TokenType, decode_token
 from wood.users.models import UserModel
@@ -45,7 +45,7 @@ async def test_login_email_case_and_whitespace_insensitive(client, registered):
 )
 async def test_login_invalid_credentials(client, registered, username, password):
     r = await login_response(client, username=username, password=password)
-    assert r.status_code == 401
+    assert_error(r, 401, "invalid_credentials")
     assert r.headers["WWW-Authenticate"] == "Bearer"
 
 
@@ -58,7 +58,7 @@ async def inactive(session, registered):
 
 async def test_login_inactive_user(client, inactive):
     r = await login_response(client)
-    assert r.status_code == 403
+    assert_error(r, 403, "user_inactive")
 
 
 async def test_login_inactive_user_with_wrong_password(client, inactive):

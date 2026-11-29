@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import delete, update
 
-from tests.helpers import EMAIL, assert_unauthorized, bearer
+from tests.helpers import EMAIL, assert_error, assert_unauthorized, bearer
 from wood.auth.tokens import create_access_token, create_refresh_token
 from wood.users.models import UserModel
 
@@ -20,7 +20,7 @@ async def test_me_returns_current_user(client, registered, auth_headers):
 
 
 async def test_me_without_header(client, registered):
-    assert_unauthorized(await client.get(URL))
+    assert_unauthorized(await client.get(URL), "not_authenticated")
 
 
 @pytest.mark.parametrize(
@@ -36,7 +36,7 @@ async def test_me_without_header(client, registered):
 )
 async def test_me_invalid_token(client, registered, make_token):
     r = await client.get(URL, headers=bearer(make_token(registered["id"])))
-    assert_unauthorized(r)
+    assert_unauthorized(r, "invalid_token")
 
 
 async def test_me_deleted_user(client, session, registered, auth_headers):
@@ -55,4 +55,4 @@ async def test_me_inactive_user(client, session, registered, auth_headers):
     await session.commit()
 
     r = await client.get(URL, headers=auth_headers)
-    assert r.status_code == 403
+    assert_error(r, 403, "user_inactive")

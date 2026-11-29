@@ -3,6 +3,7 @@ from sqlalchemy import update
 from tests.helpers import (
     EMAIL,
     PASSWORD,
+    assert_error,
     assert_unauthorized,
     bearer,
     login,
@@ -39,7 +40,7 @@ async def test_change_password(client, auth_headers):
 
 async def test_wrong_current_password(client, auth_headers):
     r = await change(client, auth_headers, current="Wr0ng!pass")
-    assert r.status_code == 400
+    assert_error(r, 400, "invalid_current_password")
 
     assert await login_status(client, PASSWORD) == 200
     assert await login_status(client, NEW_PASSWORD) == 401

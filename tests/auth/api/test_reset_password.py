@@ -6,6 +6,7 @@ from sqlalchemy import update
 from tests.helpers import (
     EMAIL,
     PASSWORD,
+    assert_error,
     bearer,
     login,
     refresh,
@@ -70,7 +71,7 @@ async def test_reset_password_invalidates_older_links(client, registered, email_
     assert r.status_code == 204
 
     r = await client.post(URL, json={"token": first, "new_password": "An0ther!pass"})
-    assert r.status_code == 400
+    assert_error(r, 400, "invalid_email_token")
 
 
 async def test_reset_password_expired_token(client, session, reset_token):

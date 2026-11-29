@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser
 from wood.auth.exceptions import InvalidCredentialsError
 from wood.auth.schemas import PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
 from wood.core.dependencies import SessionDep, rate_limit
+from wood.core.errors import ApiError
 from wood.users.schemas import UserRead
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -38,7 +39,8 @@ async def update_password(
             logout_other_devices=data.logout_other_devices,
         )
     except InvalidCredentialsError as e:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_current_password",
             detail="Current password is incorrect",
         ) from e

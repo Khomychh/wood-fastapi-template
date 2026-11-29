@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import delete, update
 
-from tests.helpers import assert_unauthorized, bearer, login, refresh
+from tests.helpers import assert_error, assert_unauthorized, bearer, login, refresh
 from wood.auth.tokens import (
     TokenType,
     create_access_token,
@@ -74,7 +74,7 @@ async def test_new_refresh_token_can_be_used_again(client, tokens):
 )
 async def test_refresh_invalid_token(client, registered, make_token):
     r = await refresh(client, make_token(registered["id"]))
-    assert_unauthorized(r)
+    assert_unauthorized(r, "invalid_refresh_token")
 
 
 async def test_refresh_deleted_user(client, session, registered, tokens):
@@ -93,7 +93,7 @@ async def test_refresh_inactive_user(client, session, registered, tokens):
     await session.commit()
 
     r = await refresh(client, tokens["refresh_token"])
-    assert r.status_code == 403
+    assert_error(r, 403, "user_inactive")
 
 
 async def test_refresh_empty_body(client):

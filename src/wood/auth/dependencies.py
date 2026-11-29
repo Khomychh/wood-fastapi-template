@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, status
 from fastapi.security import OAuth2PasswordBearer
 
 from wood.auth.oauth.base import OAuthProvider
@@ -11,6 +11,7 @@ from wood.auth.oauth.google import GoogleProvider
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
 from wood.core.dependencies import SessionDep
+from wood.core.errors import ApiError
 from wood.users.models import UserGroupEnum, UserModel
 
 logger = logging.getLogger(__name__)
@@ -32,8 +33,9 @@ async def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)],
     session: SessionDep,
 ) -> UserModel:
-    credentials_exception = HTTPException(
+    credentials_exception = ApiError(
         status_code=status.HTTP_401_UNAUTHORIZED,
+        code="invalid_token",
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
@@ -48,8 +50,9 @@ async def get_current_user(
         raise credentials_exception
 
     if not user.is_active:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="user_inactive",
             detail="User is inactive",
         )
     return user
@@ -71,8 +74,9 @@ def require_groups(
                 "required_groups": [g.value for g in groups],
             },
         )
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_403_FORBIDDEN,
+            code="permission_denied",
             detail="Not enough permissions",
         )
 
@@ -101,8 +105,9 @@ def get_oauth_provider(
 ) -> OAuthProvider:
     oauth_provider = providers.get(provider)
     if oauth_provider is None:
-        raise HTTPException(
+        raise ApiError(
             status_code=status.HTTP_404_NOT_FOUND,
+            code="unknown_oauth_provider",
             detail=f"Unknown OAuth provider: {provider}",
         )
     return oauth_provider

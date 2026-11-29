@@ -1,7 +1,7 @@
 import pytest
-from fastapi import HTTPException
 
 from wood.auth.dependencies import require_groups
+from wood.core.errors import ApiError
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 
 ADMIN = UserGroupEnum.ADMIN
@@ -18,10 +18,10 @@ def user_in(group: UserGroupEnum, *, is_superuser: bool = False) -> UserModel:
 
 
 async def test_user_outside_groups_forbidden():
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await require_groups(ADMIN)(user_in(USER))
     assert exc.value.status_code == 403
-    assert exc.value.detail == "Not enough permissions"
+    assert exc.value.code == "permission_denied"
 
 
 async def test_user_in_group_allowed():

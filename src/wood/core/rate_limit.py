@@ -53,6 +53,6 @@ async def rate_limit_exceeded_handler(
     )
     return JSONResponse(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        content={"detail": "Too many requests"},
+        content={"detail": "Too many requests", "code": "rate_limited"},
         headers={"Retry-After": str(exc.retry_after)},
     )

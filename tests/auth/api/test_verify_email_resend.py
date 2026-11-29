@@ -1,4 +1,9 @@
-from tests.helpers import assert_unauthorized, token_from_email, until_rate_limited
+from tests.helpers import (
+    assert_error,
+    assert_unauthorized,
+    token_from_email,
+    until_rate_limited,
+)
 
 URL = "/auth/verify-email/resend"
 
@@ -21,7 +26,7 @@ async def test_resend_when_already_verified(client, auth_headers, email_sender):
     await client.post("/auth/verify-email", json={"token": token})
 
     r = await client.post(URL, headers=auth_headers)
-    assert r.status_code == 409
+    assert_error(r, 409, "email_already_verified")
     assert len(email_sender.sent) == 1
 
 
