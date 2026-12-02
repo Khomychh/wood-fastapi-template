@@ -1,11 +1,13 @@
 """Спільні константи й функції для тестів. Фікстури — у conftest.py."""
 
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import jwt
+import pyotp
 from httpx import Response
 from sqlalchemy import func, select
 
@@ -117,12 +119,17 @@ def token_from_email(email: SentEmail) -> str:
 
 async def until_rate_limited(
     send: Callable[[int], Awaitable[Response]], max_requests: int = 100
-) -> None:
-    """Шле запити, поки не отримає 429"""
+) -> Response:
+    """Шле запити, поки не отримає 429. Повертає цю відповідь"""
     for i in range(max_requests):
         r = await send(i)
         if r.status_code == 429:
             assert int(r.headers["Retry-After"]) > 0
             assert r.json()["code"] == "rate_limited"
-            return
+            return r
     raise AssertionError(f"No 429 after {max_requests} requests")
+
+
+def totp_code(secret: str, steps_ahead: int = 0) -> str:
+    """Код, який зараз показав би застосунок. steps_ahead=1 — код наступних 30 секунд"""
+    return pyotp.TOTP(secret).at(time.time() + 30 * steps_ahead)

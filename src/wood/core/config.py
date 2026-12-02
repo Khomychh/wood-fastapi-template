@@ -1,6 +1,7 @@
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from cryptography.fernet import Fernet
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,9 +12,13 @@ class Settings(BaseSettings):
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     LOG_JSON: bool = False  # JSON для проду, текст для розробки
 
+    APP_NAME: str = "Wood"
+
     DATABASE_URL: str
 
     SECRET_KEY: SecretStr = Field(min_length=32)
+    # Шифрує секрети MFA в БД
+    MFA_ENCRYPTION_KEY: SecretStr
 
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: SecretStr | None = None
@@ -37,6 +42,12 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: SecretStr | None = None
     SMTP_USE_TLS: bool = False  # TLS одразу, зазвичай порт 465
     SMTP_START_TLS: bool = False  # Перехід на TLS після з'єднання, зазвичай порт 587
+
+    @field_validator("MFA_ENCRYPTION_KEY")
+    @classmethod
+    def _check_fernet_key(cls, value: SecretStr) -> SecretStr:
+        Fernet(value.get_secret_value())  # ValueError, якщо це не ключ Fernet
+        return value
 
 
 settings = Settings()

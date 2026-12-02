@@ -79,3 +79,41 @@ class EmailTokenModel(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<EmailTokenModel(id={self.id}, user_id={self.user_id}, purpose={self.purpose}, used_at={self.used_at})>"
+
+
+class MfaModel(TimestampMixin, Base):
+    """TOTP-секрет користувача.
+
+    secret_encrypted — робочий секрет, є лише коли MFA ввімкнена (enabled_at заповнено).
+    pending_secret_encrypted — новий секрет, який ще не підтвердили кодом.
+    Поки новий секрет не підтверджено, робочий не змінюється: старий телефон працює
+    """
+
+    __tablename__ = "mfa"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True
+    )
+    secret_encrypted: Mapped[str | None] = mapped_column(String(255))
+    pending_secret_encrypted: Mapped[str | None] = mapped_column(String(255))
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Крок останнього прийнятого коду: той самий код двічі не спрацює
+    last_used_step: Mapped[int | None]
+
+    def __repr__(self) -> str:
+        return f"<MfaModel(id={self.id}, user_id={self.user_id}, enabled_at={self.enabled_at})>"
+
+
+class MfaRecoveryCodeModel(TimestampMixin, Base):
+    __tablename__ = "mfa_recovery_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"<MfaRecoveryCodeModel(id={self.id}, user_id={self.user_id}, used_at={self.used_at})>"

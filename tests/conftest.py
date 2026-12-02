@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import insert, make_url, text
+from sqlalchemy import insert, make_url, text, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -12,14 +12,14 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login
+from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login, totp_code
 from wood.core.config import settings
 from wood.core.db import Base, get_session
 from wood.core.email import get_email_sender
 from wood.core.rate_limit import storage as rate_limit_storage
 from wood.main import app
 from wood.models import UserGroupModel
-from wood.users.models import UserGroupEnum
+from wood.users.models import UserGroupEnum, UserModel
 
 _main_url = make_url(settings.DATABASE_URL)
 TEST_DATABASE_URL = _main_url.set(database=f"{_main_url.database}_test")
@@ -98,6 +98,30 @@ async def registered(client):
 @pytest.fixture
 async def auth_headers(client, registered) -> dict[str, str]:
     return bearer((await login(client))["access_token"])
+
+
+@pytest.fixture
+async def verified_headers(session, registered, auth_headers) -> dict[str, str]:
+    """Як auth_headers, але email підтверджено: без цього MFA не налаштувати"""
+    await session.execute(
+        update(UserModel)
+        .where(UserModel.id == registered["id"])
+        .values(is_verified=True)
+    )
+    await session.commit()
+    return auth_headers
+
+
+@pytest.fixture
+async def enabled_mfa(client, verified_headers) -> dict:
+    """Увімкнена MFA. Повертає секрет і коди відновлення"""
+    r = await client.post("/auth/mfa/setup", headers=verified_headers)
+    secret = r.json()["secret"]
+    r = await client.post(
+        "/auth/mfa/confirm", json={"code": totp_code(secret)}, headers=verified_headers
+    )
+    assert r.status_code == 200
+    return {"secret": secret, "recovery_codes": r.json()["recovery_codes"]}
 
 
 @pytest.fixture

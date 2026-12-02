@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated, Any
 
@@ -8,7 +9,7 @@ from fastapi.security import OAuth2PasswordBearer
 
 from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
-from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
+from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
 from wood.core.config import settings
 from wood.core.dependencies import SessionDep
 from wood.core.errors import ApiError
@@ -20,7 +21,8 @@ logger = logging.getLogger(__name__)
 # не перевіряє його
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
-
+# Скільки часу після входу дозволені чутливі дії
+RECENT_LOGIN_MAX_AGE = timedelta(minutes=10)
 CURRENT_USER_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_401_UNAUTHORIZED: {
         "description": "Missing, invalid or expired credentials"
@@ -29,25 +31,22 @@ CURRENT_USER_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-async def get_current_user(
+async def get_access_claims(
     token: Annotated[str, Depends(oauth2_scheme)],
-    session: SessionDep,
-) -> UserModel:
-    credentials_exception = ApiError(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        code="invalid_token",
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
+) -> TokenClaims:
     try:
-        claims = decode_token(token, TokenType.ACCESS)
+        return decode_token(token, TokenType.ACCESS)
     except InvalidTokenError as e:
-        raise credentials_exception from e
+        raise _credentials_exception() from e
 
+
+AccessClaims = Annotated[TokenClaims, Depends(get_access_claims)]
+
+
+async def get_current_user(claims: AccessClaims, session: SessionDep) -> UserModel:
     user = await session.get(UserModel, claims.user_id)
     if user is None:
-        raise credentials_exception
+        raise _credentials_exception()
 
     if not user.is_active:
         raise ApiError(
@@ -59,6 +58,25 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[UserModel, Depends(get_current_user)]
+
+
+async def require_recent_login(user: CurrentUser, claims: AccessClaims) -> UserModel:
+    """Для чутливих дій (ввімкнення MFA тощо) мало валідного токена, потрібен нещодавній вхід.
+
+    Інакше вкрадений токен дав би, наприклад, прив'язати MFA до чужого телефону й заблокувати
+    власника. Refresh час входу не оновлює, тож вкрадений refresh-токен теж не допоможе
+    """
+    auth_time = claims.auth_time
+    if auth_time is None or datetime.now(UTC) - auth_time > RECENT_LOGIN_MAX_AGE:
+        raise ApiError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="reauthentication_required",
+            detail="Sign in again to continue",
+        )
+    return user
+
+
+RecentlyAuthenticatedUser = Annotated[UserModel, Depends(require_recent_login)]
 
 
 def require_groups(
@@ -114,3 +132,12 @@ def get_oauth_provider(
 
 
 OAuthProviderDep = Annotated[OAuthProvider, Depends(get_oauth_provider)]
+
+
+def _credentials_exception() -> ApiError:
+    return ApiError(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        code="invalid_token",
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )

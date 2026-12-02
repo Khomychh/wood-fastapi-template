@@ -24,3 +24,15 @@ class InvalidEmailTokenError(Exception):
 
 class PasswordNotSetError(Exception):
     pass
+
+
+class MfaNotEnabledError(Exception):
+    pass
+
+
+class MfaSetupRequiredError(Exception):
+    """Підтвердження без попереднього /mfa/setup (немає нового секрету)"""
+
+
+class InvalidMfaCodeError(Exception):
+    pass

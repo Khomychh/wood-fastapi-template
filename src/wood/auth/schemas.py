@@ -2,6 +2,7 @@ from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from wood.auth.mfa import normalize_code
 from wood.auth.passwords import validate_password_strength
 from wood.users.schemas import normalize_email
 
@@ -78,3 +79,33 @@ class ResetPasswordRequest(BaseModel):
     @classmethod
     def validate_password(cls, value: str) -> str:
         return validate_password_strength(value)
+
+
+class MfaStatus(BaseModel):
+    enabled: bool
+
+
+class MfaSetupResponse(BaseModel):
+    secret: str  # Для ручного введення, якщо QR-код не сканується
+    otpauth_uri: str
+
+
+class MfaCodeRequest(BaseModel):
+    """Код із застосунку"""
+
+    code: str = Field(max_length=32, repr=False)
+
+    @field_validator("code")
+    @classmethod
+    def _normalize_code(cls, value: str) -> str:
+        return normalize_code(value)
+
+
+class MfaConfirmResponse(BaseModel):
+    # Лише при першому ввімкненні. При перенесенні на інший пристрій — None:
+    # старі коди відновлення лишаються
+    recovery_codes: list[str] | None
+
+
+class RecoveryCodesResponse(BaseModel):
+    recovery_codes: list[str]

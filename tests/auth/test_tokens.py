@@ -42,6 +42,18 @@ def test_access_token_roundtrip():
     assert decode_token(create_access_token(19), TokenType.ACCESS).user_id == 19
 
 
+def test_access_token_carries_auth_time():
+    logged_in = datetime.now(UTC) - timedelta(hours=1)
+    claims = decode_token(
+        create_access_token(19, auth_time=logged_in), TokenType.ACCESS
+    )
+    assert claims.auth_time == logged_in.replace(microsecond=0)
+
+
+def test_access_token_without_auth_time():
+    assert decode_token(create_access_token(19), TokenType.ACCESS).auth_time is None
+
+
 def test_refresh_token_roundtrip():
     token, claims = create_refresh_token(19)
     assert decode_token(token, TokenType.REFRESH) == claims

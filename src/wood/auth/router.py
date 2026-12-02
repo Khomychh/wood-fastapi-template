@@ -4,20 +4,33 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, status
 from fastapi.security import OAuth2PasswordRequestForm
 
-from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser, OAuthProviderDep
+from wood.auth.dependencies import (
+    CURRENT_USER_RESPONSES,
+    CurrentUser,
+    OAuthProviderDep,
+    RecentlyAuthenticatedUser,
+)
 from wood.auth.exceptions import (
     EmailAlreadyVerifiedError,
     EmailNotVerifiedError,
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailTokenError,
+    InvalidMfaCodeError,
+    MfaNotEnabledError,
+    MfaSetupRequiredError,
     UserAlreadyExistsError,
 )
 from wood.auth.oauth.base import OAuthError
 from wood.auth.schemas import (
     EmailTokenRequest,
     ForgotPasswordRequest,
+    MfaCodeRequest,
+    MfaConfirmResponse,
+    MfaSetupResponse,
+    MfaStatus,
     OAuthLoginRequest,
+    RecoveryCodesResponse,
     RefreshRequest,
     ResetPasswordRequest,
     TokenPair,
@@ -25,17 +38,25 @@ from wood.auth.schemas import (
 )
 from wood.auth.service import (
     authenticate,
+    confirm_mfa,
     create_password_reset_token,
     create_verification_token,
+    disable_mfa,
+    get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
     logout_all_sessions,
     logout_session,
+    regenerate_recovery_codes,
     register_user,
     reset_password,
     rotate_refresh_token,
+    send_mfa_changed_email,
+    send_mfa_disabled_email,
+    send_mfa_enabled_email,
     send_password_reset_email,
     send_verification_email,
+    start_mfa_setup,
     verify_email,
 )
 from wood.auth.tokens import InvalidTokenError
@@ -297,3 +318,138 @@ async def confirm_password_reset(
             code="invalid_email_token",
             detail="Invalid or expired token",
         ) from e
+
+
+@router.get("/mfa", response_model=MfaStatus, responses=CURRENT_USER_RESPONSES)
+async def mfa_status(session: SessionDep, user: CurrentUser) -> MfaStatus:
+    return MfaStatus(enabled=await get_mfa_enabled(session, user.id))
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/mfa/setup",
+    response_model=MfaSetupResponse,
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_403_FORBIDDEN: {
+            "description": "User is inactive, email is not verified "
+            "or user must sign in again"
+        },
+    },
+)
+async def setup_mfa(
+    session: SessionDep,
+    user: RecentlyAuthenticatedUser,
+) -> MfaSetupResponse:
+    """Перше налаштування або перенесення MFA на інший пристрій."""
+    try:
+        return await start_mfa_setup(session, user)
+    except EmailNotVerifiedError as e:
+        raise ApiError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="email_not_verified",
+            detail="Email is not verified",
+        ) from e
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/mfa/confirm",
+    response_model=MfaConfirmResponse,
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid code"},
+        status.HTTP_409_CONFLICT: {"description": "MFA setup not started"},
+    },
+)
+async def confirm_mfa_setup(
+    session: SessionDep,
+    user: CurrentUser,
+    data: MfaCodeRequest,
+    sender: EmailSenderDep,
+    background_tasks: BackgroundTasks,
+) -> MfaConfirmResponse:
+    """Підтверджує новий секрет кодом з нового застосунку.
+
+    Коди відновлення повертаються лише при першому ввімкненні
+    """
+    # Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
+    # (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
+    await check_rate_limit("5/minute", "mfa_code", str(user.id))
+    await check_rate_limit("30/day", "mfa_code", str(user.id))
+    try:
+        codes = await confirm_mfa(session, user, data.code)
+    except MfaSetupRequiredError as e:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="mfa_setup_required",
+            detail="Start MFA setup first",
+        ) from e
+    except InvalidMfaCodeError as e:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_mfa_code",
+            detail="Invalid code",
+        ) from e
+
+    if codes is not None:
+        background_tasks.add_task(send_mfa_enabled_email, sender, user.email)
+    else:
+        background_tasks.add_task(send_mfa_changed_email, sender, user.email)
+    return MfaConfirmResponse(recovery_codes=codes)
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/mfa/disable",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_403_FORBIDDEN: {
+            "description": "User is inactive or must sign in again"
+        },
+        status.HTTP_409_CONFLICT: {"description": "MFA is not enabled"},
+    },
+)
+async def disable_mfa_endpoint(
+    session: SessionDep,
+    user: RecentlyAuthenticatedUser,
+    sender: EmailSenderDep,
+    background_tasks: BackgroundTasks,
+) -> None:
+    try:
+        await disable_mfa(session, user)
+    except MfaNotEnabledError as e:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="mfa_not_enabled",
+            detail="MFA is not enabled",
+        ) from e
+    background_tasks.add_task(send_mfa_disabled_email, sender, user.email)
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/mfa/recovery-codes",
+    response_model=RecoveryCodesResponse,
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_403_FORBIDDEN: {
+            "description": "User is inactive or must sign in again"
+        },
+        status.HTTP_409_CONFLICT: {"description": "MFA is not enabled"},
+    },
+)
+async def new_recovery_codes(
+    session: SessionDep, user: RecentlyAuthenticatedUser
+) -> RecoveryCodesResponse:
+    """Нові коди відновлення, старі перестають працювати. Потрібен нещодавній вхід"""
+    try:
+        codes = await regenerate_recovery_codes(session, user)
+    except MfaNotEnabledError as e:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="mfa_not_enabled",
+            detail="MFA is not enabled",
+        ) from e
+    return RecoveryCodesResponse(recovery_codes=codes)

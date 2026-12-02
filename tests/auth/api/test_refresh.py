@@ -1,7 +1,10 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy import delete, update
 
 from tests.helpers import assert_error, assert_unauthorized, bearer, login, refresh
+from wood.auth.models import RefreshTokenModel
 from wood.auth.tokens import (
     TokenType,
     create_access_token,
@@ -104,3 +107,16 @@ async def test_refresh_empty_body(client):
 async def test_refresh_token_in_query_rejected(client, tokens):
     r = await client.post(URL, params={"refresh_token": tokens["refresh_token"]})
     assert r.status_code == 422
+
+
+async def test_refresh_keeps_login_time(client, session, tokens):
+    """Вкрадений refresh-токен дає свіжі токени, але не свіжий вхід"""
+    logged_in = datetime.now(UTC) - timedelta(hours=1)
+    await session.execute(
+        update(RefreshTokenModel).values(session_started_at=logged_in)
+    )
+    await session.commit()
+
+    r = await refresh(client, tokens["refresh_token"])
+    claims = decode_token(r.json()["access_token"], TokenType.ACCESS)
+    assert claims.auth_time == logged_in.replace(microsecond=0)

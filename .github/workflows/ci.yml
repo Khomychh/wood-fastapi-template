@@ -25,6 +25,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
       SECRET_KEY: ci-only-secret-not-used-anywhere-else-0123456789
+      MFA_ENCRYPTION_KEY: wfxMdG93Ag2T0S3DJFIOkCh6WcKSJBJsIsJTm3S_Sas=
 
     steps:
       - uses: actions/checkout@v7

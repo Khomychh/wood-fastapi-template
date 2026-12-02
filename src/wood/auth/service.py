@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,12 +14,26 @@ from wood.auth.exceptions import (
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailTokenError,
+    InvalidMfaCodeError,
+    MfaNotEnabledError,
+    MfaSetupRequiredError,
     PasswordNotSetError,
     UserAlreadyExistsError,
+)
+from wood.auth.mfa import (
+    decrypt_secret,
+    encrypt_secret,
+    generate_recovery_codes,
+    generate_secret,
+    hash_recovery_code,
+    provisioning_uri,
+    verify_totp,
 )
 from wood.auth.models import (
     EmailTokenModel,
     EmailTokenPurpose,
+    MfaModel,
+    MfaRecoveryCodeModel,
     OAuthAccountModel,
     RefreshTokenModel,
 )
@@ -30,7 +44,7 @@ from wood.auth.passwords import (
     verify_dummy_password,
     verify_password,
 )
-from wood.auth.schemas import TokenPair, UserCreate
+from wood.auth.schemas import MfaSetupResponse, TokenPair, UserCreate
 from wood.auth.tokens import (
     InvalidTokenError,
     TokenType,
@@ -227,7 +241,8 @@ async def issue_tokens(
     )
     await session.commit()
 
-    access_token = create_access_token(user_id)
+    # Час входу береться з сесії: після refresh він лишається старим
+    access_token = create_access_token(user_id, auth_time=session_started_at)
     return TokenPair(access_token=access_token, refresh_token=refresh_token)
 
 
@@ -372,6 +387,112 @@ async def send_password_reset_email(sender: EmailSender, to: str, token: str) ->
     await sender.send(to, "Reset password", body)
 
 
+async def get_mfa_enabled(session: AsyncSession, user_id: int) -> bool:
+    enabled_at = await session.scalar(
+        select(MfaModel.enabled_at).where(MfaModel.user_id == user_id)
+    )
+    return enabled_at is not None
+
+
+async def start_mfa_setup(session: AsyncSession, user: UserModel) -> MfaSetupResponse:
+    """Створює новий секрет: перше налаштування або перенесення на інший пристрій.
+
+    Новий секрет запрацює лише після confirm_mfa, до того робочий не змінюється:
+    кинуте на півдорозі перенесення не ламає старий застосунок
+    """
+    if not user.is_verified:
+        raise EmailNotVerifiedError
+    mfa = await _get_mfa(session, user.id)
+    if mfa is None:
+        mfa = MfaModel(user_id=user.id)
+        session.add(mfa)
+    secret = generate_secret()
+    mfa.pending_secret_encrypted = encrypt_secret(secret)
+    await session.commit()
+    return MfaSetupResponse(
+        secret=secret, otpauth_uri=provisioning_uri(secret, user.email)
+    )
+
+
+async def confirm_mfa(
+    session: AsyncSession, user: UserModel, code: str
+) -> list[str] | None:
+    """Робить новий секрет робочим, якщо код з нового застосунку правильний.
+
+    Повертає коди відновлення при першому ввімкненні. При перенесенні на інший
+    пристрій повертає None: старі коди відновлення не прив'язані до телефону й лишаються
+    """
+    mfa = await _get_mfa(session, user.id)
+    if mfa is None or mfa.pending_secret_encrypted is None:
+        raise MfaSetupRequiredError
+
+    # last_used_step не передаємо: він стосується кодів старого секрету
+    # Нам також важливо отримати step, щоб код не можна було використати двічі
+    step = verify_totp(decrypt_secret(mfa.pending_secret_encrypted), code, None)
+    if step is None:
+        logger.warning("MFA code rejected", extra={"user_id": user.id})
+        raise InvalidMfaCodeError
+
+    mfa.secret_encrypted = mfa.pending_secret_encrypted
+    mfa.pending_secret_encrypted = None
+    mfa.last_used_step = step
+
+    codes = None
+
+    first_time = mfa.enabled_at is None
+    if first_time:
+        mfa.enabled_at = datetime.now(UTC)
+        codes = await _replace_recovery_codes(session, user.id)
+    await session.commit()
+
+    if first_time:
+        logger.info("MFA enabled", extra={"user_id": user.id})
+    else:
+        logger.warning("MFA device changed", extra={"user_id": user.id})
+    return codes
+
+
+async def disable_mfa(session: AsyncSession, user: UserModel) -> None:
+    """Вимикає MFA"""
+    mfa = await _get_mfa(session, user.id)
+    if mfa is None or mfa.enabled_at is None:
+        raise MfaNotEnabledError
+    await session.delete(mfa)
+    await session.execute(
+        delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user.id)
+    )
+    await session.commit()
+    logger.warning("MFA disabled", extra={"user_id": user.id})
+
+
+async def regenerate_recovery_codes(
+    session: AsyncSession, user: UserModel
+) -> list[str]:
+    """Видає нові коди відновлення, старі перестають працювати"""
+    mfa = await _get_mfa(session, user.id)
+    if mfa is None or mfa.enabled_at is None:
+        raise MfaNotEnabledError
+    codes = await _replace_recovery_codes(session, user.id)
+    await session.commit()
+    logger.info("MFA recovery codes regenerated", extra={"user_id": user.id})
+    return codes
+
+
+async def send_mfa_enabled_email(sender: EmailSender, to: str) -> None:
+    body = render_email("mfa_enabled")
+    await sender.send(to, "Two-factor authentication enabled", body)
+
+
+async def send_mfa_changed_email(sender: EmailSender, to: str) -> None:
+    body = render_email("mfa_changed")
+    await sender.send(to, "Two-factor authentication moved to a new device", body)
+
+
+async def send_mfa_disabled_email(sender: EmailSender, to: str) -> None:
+    body = render_email("mfa_disabled")
+    await sender.send(to, "Two-factor authentication disabled", body)
+
+
 def _log_login_successful(method: str, user_id: int) -> None:
     logger.info("Login succeeded", extra={"method": method, "user_id": user_id})
 
@@ -392,6 +513,25 @@ async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> Non
         )
         .values(revoked_at=datetime.now(UTC))
     )
+
+
+async def _get_mfa(session: AsyncSession, user_id: int) -> MfaModel | None:
+    return await session.scalar(
+        select(MfaModel).where(MfaModel.user_id == user_id).with_for_update()
+    )
+
+
+async def _replace_recovery_codes(session: AsyncSession, user_id: int) -> list[str]:
+    """Видаляє старі коди відновлення й додає нові. Не комітить"""
+    await session.execute(
+        delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user_id)
+    )
+    codes = generate_recovery_codes()
+    session.add_all(
+        MfaRecoveryCodeModel(user_id=user_id, code_hash=hash_recovery_code(c))
+        for c in codes
+    )
+    return codes
 
 
 def _session_deadline(session_started_at: datetime) -> datetime:
