@@ -1,0 +1,413 @@
+import hashlib
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select, update
+
+from tests.helpers import (
+    EMAIL,
+    FakeEmailSender,
+    count,
+    encode_token,
+    get_refresh_tokens,
+    make_user,
+)
+from wood.auth.exceptions import (
+    EmailNotVerifiedError,
+    InactiveUserError,
+    MfaNotEnabledError,
+)
+from wood.auth.mfa import hash_recovery_code
+from wood.auth.models import (
+    EmailTokenModel,
+    MfaModel,
+    MfaRecoveryCodeModel,
+    OAuthAccountModel,
+    RefreshTokenModel,
+)
+from wood.auth.oauth.base import OAuthUserInfo
+from wood.auth.service import (
+    create_verification_token,
+    get_mfa_enabled,
+    get_or_create_oauth_user,
+    issue_tokens,
+    reset_mfa_by_admin,
+    rotate_refresh_token,
+    send_mfa_reset_email,
+    send_password_reset_email,
+    send_verification_email,
+)
+from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
+from wood.core.config import settings
+from wood.users.models import UserGroupEnum, UserModel
+
+PROVIDER = "google"
+
+
+HASHED_PASSWORD = "some-hash"
+SUB = "google-sub-1"
+
+
+def oauth_info(
+    provider: str = PROVIDER,
+    sub: str = SUB,
+    email: str = EMAIL,
+    email_verified: bool = True,
+) -> OAuthUserInfo:
+    return OAuthUserInfo(
+        provider=provider,
+        sub=sub,
+        email=email,
+        email_verified=email_verified,
+    )
+
+
+async def make_password_user(
+    session, *, is_verified: bool = False, is_active: bool = True
+) -> UserModel:
+    """Користувач, який зареєстрований паролем"""
+    return await make_user(
+        session,
+        hashed_password=HASHED_PASSWORD,
+        is_verified=is_verified,
+        is_active=is_active,
+    )
+
+
+# get_or_create_oauth_user
+
+
+async def test_creates_new_user(session):
+    user = await get_or_create_oauth_user(session, oauth_info())
+
+    assert user.email == EMAIL
+    assert user.hashed_password is None
+    assert user.is_verified is True
+    assert user.group.name == UserGroupEnum.USER
+    # Вхід завершує _complete_login, а не пошук користувача
+    assert user.last_login_at is None
+
+    account = (await session.scalars(select(OAuthAccountModel))).one()
+    assert (account.provider, account.provider_user_id, account.user_id) == (
+        PROVIDER,
+        SUB,
+        user.id,
+    )
+
+
+async def test_second_login_returns_same_user(session):
+    first = await get_or_create_oauth_user(session, oauth_info())
+    second = await get_or_create_oauth_user(session, oauth_info())
+
+    assert first.id == second.id
+    assert await count(session, UserModel) == 1
+    assert await count(session, OAuthAccountModel) == 1
+
+
+async def test_finds_user_by_sub_even_if_email_changed(session):
+    first = await get_or_create_oauth_user(session, oauth_info())
+    second = await get_or_create_oauth_user(
+        session, oauth_info(email="new@example.com")
+    )
+
+    assert first.id == second.id
+    assert second.email == EMAIL
+    assert await count(session, UserModel) == 1
+
+
+async def test_same_sub_from_other_provider_is_different_accounts(session):
+    await get_or_create_oauth_user(session, oauth_info())
+    await get_or_create_oauth_user(
+        session, oauth_info(provider="github", email="github@example.com")
+    )
+
+    assert await count(session, UserModel) == 2
+
+
+async def test_oauth_users_are_not_mixed_up(session):
+    first_info = oauth_info(sub="sub-1", email="first@example.com")
+    second_info = oauth_info(sub="sub-2", email="second@example.com")
+    first = await get_or_create_oauth_user(session, first_info)
+    second = await get_or_create_oauth_user(session, second_info)
+    assert first.id != second.id
+
+    assert (await get_or_create_oauth_user(session, first_info)).id == first.id
+    assert (await get_or_create_oauth_user(session, second_info)).id == second.id
+
+
+async def test_links_to_existing_user_by_email(session):
+    existing = await make_password_user(session, is_verified=True)
+    await issue_tokens(session, existing.id)
+
+    user = await get_or_create_oauth_user(session, oauth_info(email=EMAIL.upper()))
+
+    assert user.id == existing.id
+    assert user.hashed_password == HASHED_PASSWORD
+    assert await count(session, UserModel) == 1
+    assert await count(session, OAuthAccountModel) == 1
+    [row] = await get_refresh_tokens(session)
+    assert row.revoked_at is None
+
+
+async def test_linking_unverified_user_revokes_sessions(session):
+    existing = await make_password_user(session, is_verified=False)
+    await issue_tokens(session, existing.id)
+
+    await get_or_create_oauth_user(session, oauth_info())
+
+    [row] = await get_refresh_tokens(session)
+    assert row.revoked_at is not None
+
+
+async def test_linking_unverified_user_removes_password(session):
+    """Захист від pre-account takeover: пароль міг поставити хтось інший"""
+    existing = await make_password_user(session, is_verified=False)
+
+    user = await get_or_create_oauth_user(session, oauth_info())
+
+    assert user.id == existing.id
+    assert user.hashed_password is None
+    assert user.is_verified is True
+
+
+async def test_unverified_email_rejected_for_new_user(session):
+    with pytest.raises(EmailNotVerifiedError):
+        await get_or_create_oauth_user(session, oauth_info(email_verified=False))
+
+    assert await count(session, UserModel) == 0
+
+
+async def test_unverified_email_not_linked_existing_user(session):
+    await make_password_user(session)
+
+    with pytest.raises(EmailNotVerifiedError):
+        await get_or_create_oauth_user(session, oauth_info(email_verified=False))
+
+    assert await count(session, OAuthAccountModel) == 0
+
+
+async def test_already_linked_user_can_login_with_unverified_email(session):
+    """Перевіряє порядок перевірок. Людина могла змінити email, але sub той самий
+    Відповідно замінений, але ще непідтверджений email не повинен користувачу заважати увійти"""
+    first = await get_or_create_oauth_user(session, oauth_info())
+    second = await get_or_create_oauth_user(session, oauth_info(email_verified=False))
+
+    assert second.id == first.id
+
+
+async def test_inactive_existing_user_not_linked(session):
+    await make_password_user(session, is_active=False, is_verified=True)
+
+    with pytest.raises(InactiveUserError):
+        await get_or_create_oauth_user(session, oauth_info())
+
+    assert await count(session, OAuthAccountModel) == 0
+
+
+async def test_inactive_linked_user_rejected(session):
+    user = await get_or_create_oauth_user(session, oauth_info())
+    user.is_active = False
+    await session.commit()
+
+    with pytest.raises(InactiveUserError):
+        await get_or_create_oauth_user(session, oauth_info())
+
+
+# issue_tokens
+
+
+async def test_issue_tokens_stores_refresh_token(session):
+    user = await make_user(session)
+
+    pair = await issue_tokens(session, user.id)
+
+    claim = decode_token(pair.refresh_token, TokenType.REFRESH)
+    [row] = await get_refresh_tokens(session)
+    assert row.jti == claim.jti
+    assert row.user_id == user.id
+    assert row.expires_at == claim.expires_at
+    assert row.revoked_at is None
+
+    assert decode_token(pair.access_token, TokenType.ACCESS).user_id == user.id
+
+
+async def test_each_issue_creates_new_row(session):
+    user = await make_user(session)
+
+    await issue_tokens(session, user.id)
+    await issue_tokens(session, user.id)
+
+    first, second = await get_refresh_tokens(session)
+    assert first.jti != second.jti
+
+
+# rotate_refresh_token
+
+
+async def test_rotate_revokes_old_token(session):
+    user = await make_user(session)
+    old = await issue_tokens(session, user.id)
+
+    new = await rotate_refresh_token(session, old.refresh_token)
+
+    old_row, new_row = await get_refresh_tokens(session)
+    assert old_row.revoked_at is not None
+    assert new_row.revoked_at is None
+    assert new_row.jti == decode_token(new.refresh_token, TokenType.REFRESH).jti
+
+
+async def test_reuse_revokes_all_tokens_of_this_user_only(session):
+    user = await make_user(session)
+    other = await make_user(session, email="other@example.com")
+    stolen = await issue_tokens(session, user.id)
+    await issue_tokens(session, user.id)  # вхід з іншого пристрою
+    await issue_tokens(session, other.id)
+    await rotate_refresh_token(session, stolen.refresh_token)
+
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, stolen.refresh_token)
+
+    rows = await get_refresh_tokens(session)
+    assert all(r.revoked_at is not None for r in rows if r.user_id == user.id)
+    assert all(r.revoked_at is None for r in rows if r.user_id == other.id)
+
+
+async def test_jti_of_other_user_rejected(session):
+    """Токен з чужим jti можна підробити лише з нашим SECRET_KEY, але перевіряємо й це"""
+    user = await make_user(session)
+    other = await make_user(session, email="other@example.com")
+    pair = await issue_tokens(session, other.id)
+    jti = decode_token(pair.refresh_token, TokenType.REFRESH).jti
+
+    forged = encode_token(user.id, type=TokenType.REFRESH.value, jti=jti)
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, forged)
+
+
+# Абсолютна межа сесії
+
+
+async def test_login_starts_new_session(session):
+    user = await make_user(session)
+    before = datetime.now(UTC)
+
+    await issue_tokens(session, user.id)
+
+    [row] = await get_refresh_tokens(session)
+    assert before <= row.session_started_at <= datetime.now(UTC)
+
+
+async def test_rotation_keeps_session_start(session):
+    user = await make_user(session)
+    old = await issue_tokens(session, user.id)
+
+    await rotate_refresh_token(session, old.refresh_token)
+
+    old_row, new_row = await get_refresh_tokens(session)
+    assert old_row.session_started_at == new_row.session_started_at
+
+
+async def test_refresh_token_does_not_outlive_session(session):
+    user = await make_user(session)
+    started = datetime.now(UTC) - timedelta(days=settings.REFRESH_SESSION_MAX_DAYS - 10)
+    pair = await issue_tokens(session, user.id, session_started_at=started)
+
+    deadline = started + timedelta(days=settings.REFRESH_SESSION_MAX_DAYS)
+    claims = decode_token(pair.refresh_token, TokenType.REFRESH)
+
+    assert claims.expires_at == deadline.replace(microsecond=0)
+
+
+async def test_rotation_rejected_after_session_deadline(session):
+    user = await make_user(session)
+    pair = await issue_tokens(session, user.id)
+    long_ago = datetime.now(UTC) - timedelta(days=settings.REFRESH_SESSION_MAX_DAYS + 1)
+    await session.execute(update(RefreshTokenModel).values(session_started_at=long_ago))
+    await session.commit()
+
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, pair.refresh_token)
+
+
+# create_verification_token
+
+
+async def test_verification_token_stored_as_hash(session):
+    user = await make_user(session)
+
+    token = await create_verification_token(session, user)
+
+    row = await session.scalar(select(EmailTokenModel))
+    assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
+
+
+async def test_send_verification_email(monkeypatch):
+    # Нетипові значення, щоб захардкоджений текст не пройшов тест
+    monkeypatch.setattr(settings, "FRONTEND_URL", "https://wood.example")
+    monkeypatch.setattr(settings, "VERIFY_EMAIL_TOKEN_EXPIRE_HOURS", 7)
+    sender = FakeEmailSender()
+
+    await send_verification_email(sender, EMAIL, "abc123")
+
+    [email] = sender.sent
+    assert email.to == EMAIL
+    assert "https://wood.example/verify-email?token=abc123" in email.body
+    assert "7 hours" in email.body
+
+
+async def test_send_password_reset_email(monkeypatch):
+    # Нетипові значення, щоб захардкоджений текст не пройшов тест
+    monkeypatch.setattr(settings, "FRONTEND_URL", "https://wood.example")
+    monkeypatch.setattr(settings, "RESET_PASSWORD_TOKEN_EXPIRE_MINUTES", 17)
+    sender = FakeEmailSender()
+
+    await send_password_reset_email(sender, EMAIL, "abc123")
+
+    [email] = sender.sent
+    assert email.to == EMAIL
+    assert "https://wood.example/reset-password?token=abc123" in email.body
+    assert "17 minutes" in email.body
+
+
+# reset_mfa_by_admin
+
+
+async def make_user_with_mfa(session) -> UserModel:
+    user = await make_user(session)
+    session.add(
+        MfaModel(user_id=user.id, secret_encrypted="x", enabled_at=datetime.now(UTC))
+    )
+    session.add(
+        MfaRecoveryCodeModel(
+            user_id=user.id, code_hash=hash_recovery_code("aaaa-bbbb-cccc-dddd")
+        )
+    )
+    await session.commit()
+    return user
+
+
+async def test_admin_reset_mfa(session):
+    user = await make_user_with_mfa(session)
+    tokens = await issue_tokens(session, user.id)
+
+    await reset_mfa_by_admin(session, user, admin_id=999)
+
+    assert not await get_mfa_enabled(session, user.id)
+    assert await count(session, MfaRecoveryCodeModel) == 0
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, tokens.refresh_token)
+
+
+async def test_admin_reset_without_mfa(session):
+    user = await make_user(session)
+    with pytest.raises(MfaNotEnabledError):
+        await reset_mfa_by_admin(session, user, admin_id=999)
+
+
+async def test_send_mfa_reset_email():
+    sender = FakeEmailSender()
+
+    await send_mfa_reset_email(sender, EMAIL)
+
+    [email] = sender.sent
+    assert email.to == EMAIL

@@ -8,11 +8,19 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "aiosmtplib>=5.1.3",
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
+    "cryptography>=50.0.2",
     "fastapi[standard]>=0.162.2",
+    "httpx>=0.28.1",
+    "jinja2>=3.1.6",
+    "limits>=5.8.0",
     "pwdlib[argon2]>=0.3.1",
+    "pydantic>=2.14.3",
     "pydantic-settings>=2.16.2",
+    "pyjwt[crypto]>=2.15.1",
+    "pyotp>=2.12.2",
     "sqlalchemy[asyncio]>=2.1.8",
 ]
 
@@ -25,10 +33,15 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
     "ruff>=0.17.4",
 ]
 
 [tool.ruff]
 extend-exclude = ["migrations/versions"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

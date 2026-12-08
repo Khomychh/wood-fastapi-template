@@ -1,0 +1,135 @@
+"""Спільні константи й функції для тестів. Фікстури — у conftest.py."""
+
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import jwt
+import pyotp
+from httpx import Response
+from sqlalchemy import func, select
+
+from wood.auth.models import RefreshTokenModel
+from wood.auth.tokens import ALGORITHM, TokenType
+from wood.core.config import settings
+from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
+
+EMAIL = "login@example.com"
+PASSWORD = "quiet maple river"
+
+
+async def make_user(
+    session,
+    *,
+    email: str = EMAIL,
+    hashed_password: str | None = None,
+    is_verified: bool = False,
+    is_active: bool = True,
+) -> UserModel:
+    """Створює користувача напряму в БД, без API"""
+    group = await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == UserGroupEnum.USER)
+    )
+    user = UserModel(
+        email=email,
+        hashed_password=hashed_password,
+        is_verified=is_verified,
+        is_active=is_active,
+        group=group,
+    )
+    session.add(user)
+    await session.commit()
+    return user
+
+
+async def count(session, model) -> int:
+    return await session.scalar(select(func.count()).select_from(model))
+
+
+async def get_refresh_tokens(session) -> list[RefreshTokenModel]:
+    stmt = select(RefreshTokenModel).order_by(RefreshTokenModel.id)
+    return list(await session.scalars(stmt))
+
+
+def encode_token(user_id: int, secret: str | None = None, **overrides) -> str:
+    """Валідний access-токен, у якому можна підмінити секрет або будь-яке поле"""
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(user_id),
+        "type": TokenType.ACCESS.value,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+        "jti": "x",
+    } | overrides
+    return jwt.encode(
+        payload, secret or settings.SECRET_KEY.get_secret_value(), algorithm=ALGORITHM
+    )
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def assert_unauthorized(r, code: str | None = None) -> None:
+    assert r.status_code == 401
+    assert r.headers["WWW-Authenticate"] == "Bearer"
+    if code is not None:
+        assert r.json()["code"] == code
+
+
+def assert_error(r, status_code: int, code: str) -> None:
+    """Статус і код помилки: за кодом фронтенд показує текст, тож це контракт API"""
+    assert r.status_code == status_code
+    assert r.json()["code"] == code
+
+
+async def login(client, email: str = EMAIL, password: str = PASSWORD) -> dict[str, str]:
+    r = await client.post("/auth/login", data={"username": email, "password": password})
+    assert r.status_code == 200
+    return r.json()
+
+
+async def refresh(client, token: str):
+    return await client.post("/auth/refresh", json={"refresh_token": token})
+
+
+@dataclass
+class SentEmail:
+    to: str
+    subject: str
+    body: str
+
+
+class FakeEmailSender:
+    def __init__(self) -> None:
+        self.sent: list[SentEmail] = []
+
+    async def send(self, to: str, subject: str, body: str) -> None:
+        self.sent.append(SentEmail(to, subject, body))
+
+
+def token_from_email(email: SentEmail) -> str:
+    """Дістає токен з посилання ?token=... у листі"""
+    match = re.search(r"token=([\w-]+)", email.body)
+    assert match is not None
+    return match.group(1)
+
+
+async def until_rate_limited(
+    send: Callable[[int], Awaitable[Response]], max_requests: int = 100
+) -> Response:
+    """Шле запити, поки не отримає 429. Повертає цю відповідь"""
+    for i in range(max_requests):
+        r = await send(i)
+        if r.status_code == 429:
+            assert int(r.headers["Retry-After"]) > 0
+            assert r.json()["code"] == "rate_limited"
+            return r
+    raise AssertionError(f"No 429 after {max_requests} requests")
+
+
+def totp_code(secret: str, steps_ahead: int = 0) -> str:
+    """Код, який зараз показав би застосунок. steps_ahead=1 — код наступних 30 секунд"""
+    return pyotp.TOTP(secret).at(time.time() + 30 * steps_ahead)

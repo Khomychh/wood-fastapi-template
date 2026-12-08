@@ -4,8 +4,8 @@ from datetime import date, datetime
 from sqlalchemy import Date, DateTime, Enum, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
-from wood.db import Base
-from wood.models.mixins import TimestampMixin
+from wood.core.db import Base
+from wood.core.mixins import TimestampMixin
 
 
 class UserGroupEnum(enum.StrEnum):
@@ -47,7 +47,7 @@ class UserModel(TimestampMixin, Base):
     email: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
     )
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    hashed_password: Mapped[str | None] = mapped_column(String(255))
 
     is_active: Mapped[bool] = mapped_column(default=True, server_default="true")
     is_verified: Mapped[bool] = mapped_column(default=False, server_default="false")
@@ -67,9 +67,7 @@ class UserModel(TimestampMixin, Base):
     group: Mapped[UserGroupModel] = relationship(back_populates="users", lazy="joined")
 
     def __repr__(self) -> str:
-        return (
-            f"<UserModel(id={self.id}, email={self.email}, is_active={self.is_active})>"
-        )
+        return f"<UserModel(id={self.id}, is_active={self.is_active})>"
 
     @validates("email")
     def validate_email(self, key, value) -> str:

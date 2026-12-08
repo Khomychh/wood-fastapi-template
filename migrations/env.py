@@ -7,8 +7,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 import wood.models  # noqa: F401
-from wood.config import settings
-from wood.db import Base
+from wood.core.config import settings
+from wood.core.db import Base
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

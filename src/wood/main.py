@@ -1,6 +1,56 @@
-from fastapi import FastAPI
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-app = FastAPI(title="Wood API")
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from wood.auth.router import router as auth_router
+from wood.core.config import settings
+from wood.core.errors import http_exception_handler, validation_exception_handler
+from wood.core.logging import setup_logging
+from wood.core.rate_limit import RateLimitExceededError, rate_limit_exceeded_handler
+from wood.users.router import router as users_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
+    yield
+
+
+app = FastAPI(
+    title="Wood API",
+    lifespan=lifespan,
+)
+# noinspection PyTypeChecker
+app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)
+# noinspection PyTypeChecker
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+# noinspection PyTypeChecker
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
+
+# Фронтенд на іншому домені. Токени йдуть у заголовку, не в cookie, тож credentials не потрібні
+# noinspection PyTypeChecker
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.FRONTEND_URL],
+    allow_methods=["*"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After"],  # Щоб фронтенд бачив, скільки чекати після 429
+)
+
+
+@app.middleware("http")
+async def no_store_by_default(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+app.include_router(auth_router)
+app.include_router(users_router)
 
 
 @app.get("/")

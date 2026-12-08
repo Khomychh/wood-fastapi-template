@@ -1,0 +1,4 @@
+Open this link to confirm your email:
+{{ link }}
+
+The link is valid for {{ hours }} hours. If you did not register, ignore this email.

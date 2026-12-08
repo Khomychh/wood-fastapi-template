@@ -1,0 +1,3 @@
+Two-factor authentication has been turned on for your account.
+
+If this wasn't you, reset your password right away.
