@@ -481,6 +481,7 @@ async def confirm_mfa(
     if first_time:
         mfa.enabled_at = datetime.now(UTC)
         codes = await _replace_recovery_codes(session, user.id)
+        await _revoke_all_refresh_tokens(session, user.id)
     await session.commit()
 
     if first_time:

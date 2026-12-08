@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     REFRESH_SESSION_MAX_DAYS: int = 90  # Абсолютна межа сесії
     # Скільки часу після пароля є на введення коду MFA
     MFA_TOKEN_EXPIRE_MINUTES: int = 5
+    STAFF_REQUIRE_MFA: bool = True
 
     VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
     RESET_PASSWORD_TOKEN_EXPIRE_MINUTES: int = 30

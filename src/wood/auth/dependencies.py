@@ -6,9 +6,11 @@ from typing import Annotated, Any
 
 from fastapi import Depends, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
+from wood.auth.service import get_mfa_enabled
 from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
 from wood.core.config import settings
 from wood.core.dependencies import SessionDep
@@ -81,22 +83,29 @@ RecentlyAuthenticatedUser = Annotated[UserModel, Depends(require_recent_login)]
 
 def require_groups(
     *groups: UserGroupEnum,
-) -> Callable[[UserModel], Awaitable[UserModel]]:
-    async def dependency(user: CurrentUser) -> UserModel:
-        if user.is_superuser or user.group.name in groups:
-            return user
-        logger.warning(
-            "Permission denied",
-            extra={
-                "user_id": user.id,
-                "required_groups": [g.value for g in groups],
-            },
-        )
-        raise ApiError(
-            status_code=status.HTTP_403_FORBIDDEN,
-            code="permission_denied",
-            detail="Not enough permissions",
-        )
+) -> Callable[[UserModel, AsyncSession], Awaitable[UserModel]]:
+    async def dependency(user: CurrentUser, session: SessionDep) -> UserModel:
+        if not (user.is_superuser or user.group.name in groups):
+            logger.warning(
+                "Permission denied",
+                extra={
+                    "user_id": user.id,
+                    "required_groups": [g.value for g in groups],
+                },
+            )
+            raise ApiError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="permission_denied",
+                detail="Not enough permissions",
+            )
+        # Акаунт персоналу — найцінніша ціль, тож самого пароля мало
+        if settings.STAFF_REQUIRE_MFA and not await get_mfa_enabled(session, user.id):
+            raise ApiError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="mfa_required",
+                detail="Multi-factor authentication is required",
+            )
+        return user
 
     return dependency
 

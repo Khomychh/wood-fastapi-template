@@ -2,7 +2,16 @@ import time
 
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, assert_error, count, totp_code, until_rate_limited
+from tests.helpers import (
+    EMAIL,
+    assert_error,
+    assert_unauthorized,
+    count,
+    login,
+    refresh,
+    totp_code,
+    until_rate_limited,
+)
 from wood.auth.mfa import RECOVERY_CODES_COUNT, decrypt_secret
 from wood.auth.models import MfaModel, MfaRecoveryCodeModel
 
@@ -110,3 +119,14 @@ async def test_slow_brute_force_hits_daily_limit(client, verified_headers, monke
     r = await until_rate_limited(slow_attempt)
     # Чекати треба не хвилину, а довше: спрацював саме добовий ліміт
     assert int(r.headers["Retry-After"]) > 60
+
+
+async def test_confirm_revokes_sessions(client, verified_headers):
+    tokens = await login(client)  # Сесія на іншому пристрої, почата без коду
+    secret = await start_setup(client, verified_headers)
+
+    r = await client.post(
+        URL, json={"code": totp_code(secret)}, headers=verified_headers
+    )
+    assert r.status_code == 200
+    assert_unauthorized(await refresh(client, tokens["refresh_token"]))
