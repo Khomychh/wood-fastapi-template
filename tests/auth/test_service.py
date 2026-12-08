@@ -1,11 +1,13 @@
 import hashlib
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 from sqlalchemy import select, update
 
 from tests.helpers import (
     EMAIL,
+    PASSWORD,
     FakeEmailSender,
     count,
     encode_token,
@@ -26,11 +28,15 @@ from wood.auth.models import (
     RefreshTokenModel,
 )
 from wood.auth.oauth.base import OAuthUserInfo
+from wood.auth.passwords import verify_password
+from wood.auth.schemas import UserCreate
 from wood.auth.service import (
+    create_superuser,
     create_verification_token,
     get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
+    register_user,
     reset_mfa_by_admin,
     rotate_refresh_token,
     send_mfa_reset_email,
@@ -411,3 +417,19 @@ async def test_send_mfa_reset_email():
 
     [email] = sender.sent
     assert email.to == EMAIL
+
+
+async def test_create_superuser(session):
+    user = await create_superuser(session, UserCreate(email=EMAIL, password=PASSWORD))
+
+    assert user.is_superuser
+    assert user.is_verified
+    assert user.group.name == UserGroupEnum.ADMIN
+    assert verify_password(PASSWORD, cast(str, user.hashed_password))
+
+
+async def test_registered_user_is_not_superuser(session):
+    user = await register_user(session, UserCreate(email=EMAIL, password=PASSWORD))
+
+    assert not user.is_superuser
+    assert user.group.name == UserGroupEnum.USER

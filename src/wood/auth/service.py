@@ -62,24 +62,20 @@ logger = logging.getLogger(__name__)
 
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
-    hashed = await asyncio.to_thread(hash_password, data.password)
-    stmt = select(UserGroupModel).where(UserGroupModel.name == UserGroupEnum.USER)
-    user_group = (await session.scalars(stmt)).one()
-
-    user = UserModel(
-        email=data.email,
-        hashed_password=hashed,
-        group=user_group,
-    )  # is_active, is_verified мають значення за замовчуванням, тому не передаємо
-
-    session.add(user)
-    try:
-        await session.commit()
-    except IntegrityError as e:
-        await session.rollback()
-        raise UserAlreadyExistsError(data.email) from e
-
+    user = await _create_user(session, data, UserGroupEnum.USER)
     logger.info("User registered", extra={"user_id": user.id})
+    return user
+
+
+async def create_superuser(session: AsyncSession, data: UserCreate) -> UserModel:
+    """Власник системи. Викликається лише з CLI, через API суперкористувача не створити
+
+    Email підтверджено одразу: його вводить той, хто має доступ до сервера
+    """
+    user = await _create_user(
+        session, data, UserGroupEnum.ADMIN, is_superuser=True, is_verified=True
+    )
+    logger.info("Superuser created", extra={"user_id": user.id})
     return user
 
 
@@ -566,6 +562,35 @@ def _log_login_failed(method: str, reason: str, user_id: int | None = None) -> N
     logger.warning(
         "Login failed", extra={"method": method, "reason": reason, "user_id": user_id}
     )
+
+
+async def _create_user(
+    session: AsyncSession,
+    data: UserCreate,
+    group: UserGroupEnum,
+    *,
+    is_superuser: bool = False,
+    is_verified: bool = False,
+) -> UserModel:
+    hashed = await asyncio.to_thread(hash_password, data.password)
+    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
+    user_group = (await session.scalars(stmt)).one()
+
+    user = UserModel(
+        email=data.email,
+        hashed_password=hashed,
+        group=user_group,
+        is_superuser=is_superuser,
+        is_verified=is_verified,
+    )
+    session.add(user)
+    try:
+        await session.commit()
+    except IntegrityError as e:
+        await session.rollback()
+        raise UserAlreadyExistsError(data.email) from e
+
+    return user
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
