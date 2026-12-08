@@ -109,3 +109,13 @@ class MfaConfirmResponse(BaseModel):
 
 class RecoveryCodesResponse(BaseModel):
     recovery_codes: list[str]
+
+
+class MfaChallenge(BaseModel):
+    mfa_token: str
+
+
+class MfaVerifyRequest(MfaCodeRequest):
+    """Код із застосунку, або код відновлення"""
+
+    mfa_token: str = Field(repr=False)

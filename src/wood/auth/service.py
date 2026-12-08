@@ -44,11 +44,12 @@ from wood.auth.passwords import (
     verify_dummy_password,
     verify_password,
 )
-from wood.auth.schemas import MfaSetupResponse, TokenPair, UserCreate
+from wood.auth.schemas import MfaChallenge, MfaSetupResponse, TokenPair, UserCreate
 from wood.auth.tokens import (
     InvalidTokenError,
     TokenType,
     create_access_token,
+    create_mfa_token,
     create_refresh_token,
     decode_token,
 )
@@ -141,15 +142,54 @@ async def authenticate(session: AsyncSession, email: str, password: str) -> User
 
     if new_hash is not None:
         user.hashed_password = new_hash
+        await session.commit()
 
     if not user.is_active:
         _log_login_failed("password", "inactive", user_id=user.id)
         raise InactiveUserError
 
-    user.last_login_at = datetime.now(UTC)
-    await session.commit()
-    _log_login_successful("password", user.id)
     return user
+
+
+async def login_or_challenge(
+    session: AsyncSession, user: UserModel, method: str
+) -> TokenPair | MfaChallenge:
+    """Без MFA одразу видає токени. З MFA видає тимчасовий mfa-токен для /auth/mfa/verify"""
+    if await get_mfa_enabled(session, user.id):
+        return MfaChallenge(mfa_token=create_mfa_token(user.id))
+    return await _complete_login(session, user, method)
+
+
+async def verify_mfa_login(session: AsyncSession, user_id: int, code: str) -> TokenPair:
+    """Другий крок входу: код із застосунку або одноразовий код відновлення"""
+    user = await session.get(UserModel, user_id)
+    if user is None:
+        raise InvalidTokenError("Unknown user")
+    if not user.is_active:
+        raise InactiveUserError
+
+    mfa = await _get_mfa(session, user_id)
+    if mfa is None or mfa.secret_encrypted is None:
+        raise InvalidTokenError("MFA is not enabled")
+
+    step = verify_totp(decrypt_secret(mfa.secret_encrypted), code, mfa.last_used_step)
+    if step is not None:
+        mfa.last_used_step = step
+    else:
+        recovery = await session.scalar(
+            select(MfaRecoveryCodeModel).where(
+                MfaRecoveryCodeModel.user_id == user_id,
+                MfaRecoveryCodeModel.code_hash == hash_recovery_code(code),
+                MfaRecoveryCodeModel.used_at.is_(None),
+            )
+        )
+        if recovery is None:
+            _log_login_failed("mfa", "wrong_code", user_id=user_id)
+            raise InvalidMfaCodeError
+        recovery.used_at = datetime.now(UTC)
+        logger.warning("MFA recovery code used", extra={"user_id": user_id})
+
+    return await _complete_login(session, user, "mfa")
 
 
 async def get_or_create_oauth_user(
@@ -582,3 +622,13 @@ async def _consume_email_token(
         raise InvalidEmailTokenError
     stored.used_at = now
     return stored.user_id
+
+
+async def _complete_login(
+    session: AsyncSession, user: UserModel, method: str
+) -> TokenPair:
+    user.last_login_at = datetime.now(UTC)
+    # issue_tokens робить commit
+    tokens = await issue_tokens(session, user.id)
+    _log_login_successful(method, user.id)
+    return tokens

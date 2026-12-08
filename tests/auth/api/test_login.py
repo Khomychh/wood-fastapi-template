@@ -79,6 +79,12 @@ async def test_login_updates_last_login_at(client, session, registered):
     assert before <= user.last_login_at <= datetime.now(UTC)
 
 
+async def test_login_with_mfa_asks_for_code(client, enabled_mfa):
+    r = await login_response(client)
+    assert r.status_code == 200
+    assert set(r.json()) == {"mfa_token"}
+
+
 async def test_login_rehashes_outdated_password(client, session, registered):
     old_hash = PasswordHash((Argon2Hasher(time_cost=1, memory_cost=8192),)).hash(
         PASSWORD

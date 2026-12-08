@@ -2,7 +2,11 @@ import pytest
 from sqlalchemy import delete, update
 
 from tests.helpers import EMAIL, assert_error, assert_unauthorized, bearer
-from wood.auth.tokens import create_access_token, create_refresh_token
+from wood.auth.tokens import (
+    create_access_token,
+    create_mfa_token,
+    create_refresh_token,
+)
 from wood.users.models import UserModel
 
 URL = "/users/me"
@@ -31,6 +35,7 @@ async def test_me_without_header(client, registered):
         pytest.param(
             lambda uid: create_refresh_token(uid)[0], id="refresh-instead-of-access"
         ),
+        pytest.param(lambda uid: create_mfa_token(uid), id="mfa-instead-of-access"),
         pytest.param(lambda uid: create_access_token(uid + 1000), id="unknown-user"),
     ],
 )

@@ -25,10 +25,12 @@ from wood.auth.oauth.base import OAuthError
 from wood.auth.schemas import (
     EmailTokenRequest,
     ForgotPasswordRequest,
+    MfaChallenge,
     MfaCodeRequest,
     MfaConfirmResponse,
     MfaSetupResponse,
     MfaStatus,
+    MfaVerifyRequest,
     OAuthLoginRequest,
     RecoveryCodesResponse,
     RefreshRequest,
@@ -45,6 +47,7 @@ from wood.auth.service import (
     get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
+    login_or_challenge,
     logout_all_sessions,
     logout_session,
     regenerate_recovery_codes,
@@ -58,8 +61,9 @@ from wood.auth.service import (
     send_verification_email,
     start_mfa_setup,
     verify_email,
+    verify_mfa_login,
 )
-from wood.auth.tokens import InvalidTokenError
+from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.dependencies import EmailSenderDep, SessionDep, rate_limit
 from wood.core.errors import ApiError
 from wood.core.rate_limit import check_rate_limit
@@ -67,6 +71,14 @@ from wood.users.schemas import UserRead, normalize_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+async def _check_mfa_rate_limit(user_id: int) -> None:
+    """Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
+    (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
+    """
+    await check_rate_limit("5/minute", "mfa_code", str(user_id))
+    await check_rate_limit("30/day", "mfa_code", str(user_id))
 
 
 # noinspection PyTypeChecker
@@ -105,7 +117,7 @@ async def register(
 @router.post(
     "/login",
     dependencies=[Depends(rate_limit("10/minute"))],
-    response_model=TokenPair,
+    response_model=TokenPair | MfaChallenge,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
         status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
@@ -133,7 +145,7 @@ async def login(
             detail="User is inactive",
         ) from e
 
-    return await issue_tokens(session, user.id)
+    return await login_or_challenge(session, user, "password")
 
 
 # noinspection PyTypeChecker
@@ -251,7 +263,6 @@ async def confirm_email(session: SessionDep, data: EmailTokenRequest) -> None:
         ) from e
 
 
-# noinspection PyTypeChecker
 @router.post(
     "/verify-email/resend",
     dependencies=[Depends(rate_limit("5/hour"))],
@@ -325,7 +336,6 @@ async def mfa_status(session: SessionDep, user: CurrentUser) -> MfaStatus:
     return MfaStatus(enabled=await get_mfa_enabled(session, user.id))
 
 
-# noinspection PyTypeChecker
 @router.post(
     "/mfa/setup",
     response_model=MfaSetupResponse,
@@ -352,7 +362,6 @@ async def setup_mfa(
         ) from e
 
 
-# noinspection PyTypeChecker
 @router.post(
     "/mfa/confirm",
     response_model=MfaConfirmResponse,
@@ -373,10 +382,7 @@ async def confirm_mfa_setup(
 
     Коди відновлення повертаються лише при першому ввімкненні
     """
-    # Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
-    # (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
-    await check_rate_limit("5/minute", "mfa_code", str(user.id))
-    await check_rate_limit("30/day", "mfa_code", str(user.id))
+    await _check_mfa_rate_limit(user.id)
     try:
         codes = await confirm_mfa(session, user, data.code)
     except MfaSetupRequiredError as e:
@@ -400,6 +406,40 @@ async def confirm_mfa_setup(
 
 
 # noinspection PyTypeChecker
+@router.post(
+    "/mfa/verify",
+    response_model=TokenPair,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid code"},
+        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid or expired MFA token"},
+        status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
+    },
+)
+async def verify_mfa(session: SessionDep, data: MfaVerifyRequest) -> TokenPair:
+    try:
+        claims = decode_token(data.mfa_token, TokenType.MFA)
+        await _check_mfa_rate_limit(claims.user_id)
+        return await verify_mfa_login(session, claims.user_id, data.code)
+    except InvalidTokenError as e:
+        raise ApiError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="invalid_mfa_token",
+            detail="Invalid or expired MFA token",
+        ) from e
+    except InactiveUserError as e:
+        raise ApiError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="user_inactive",
+            detail="User is inactive",
+        ) from e
+    except InvalidMfaCodeError as e:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_mfa_code",
+            detail="Invalid code",
+        ) from e
+
+
 @router.post(
     "/mfa/disable",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -428,7 +468,6 @@ async def disable_mfa_endpoint(
     background_tasks.add_task(send_mfa_disabled_email, sender, user.email)
 
 
-# noinspection PyTypeChecker
 @router.post(
     "/mfa/recovery-codes",
     response_model=RecoveryCodesResponse,

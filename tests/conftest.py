@@ -114,14 +114,19 @@ async def verified_headers(session, registered, auth_headers) -> dict[str, str]:
 
 @pytest.fixture
 async def enabled_mfa(client, verified_headers) -> dict:
-    """Увімкнена MFA. Повертає секрет і коди відновлення"""
+    """Увімкнена MFA. Повертає секрет, коди відновлення й код, яким її підтвердили"""
     r = await client.post("/auth/mfa/setup", headers=verified_headers)
     secret = r.json()["secret"]
+    code = totp_code(secret)
     r = await client.post(
-        "/auth/mfa/confirm", json={"code": totp_code(secret)}, headers=verified_headers
+        "/auth/mfa/confirm", json={"code": code}, headers=verified_headers
     )
     assert r.status_code == 200
-    return {"secret": secret, "recovery_codes": r.json()["recovery_codes"]}
+    return {
+        "secret": secret,
+        "recovery_codes": r.json()["recovery_codes"],
+        "used_code": code,
+    }
 
 
 @pytest.fixture

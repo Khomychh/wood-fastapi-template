@@ -57,6 +57,12 @@ async def test_reset_password_verifies_email(client, reset_token):
     assert me.json()["is_verified"] is True
 
 
+async def test_reset_password_keeps_mfa(client, enabled_mfa, reset_token):
+    await client.post(URL, json={"token": reset_token, "new_password": NEW_PASSWORD})
+
+    assert "mfa_token" in await login(client, password=NEW_PASSWORD)
+
+
 async def test_reset_password_token_is_single_use(client, reset_token):
     body = {"token": reset_token, "new_password": NEW_PASSWORD}
     assert (await client.post(URL, json=body)).status_code == 204

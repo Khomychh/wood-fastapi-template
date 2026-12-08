@@ -14,6 +14,7 @@ ALGORITHM = "HS256"
 class TokenType(StrEnum):
     ACCESS = "access"
     REFRESH = "refresh"
+    MFA = "mfa"
 
 
 class InvalidTokenError(Exception):
@@ -83,6 +84,15 @@ def create_refresh_token(
         timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         not_after=not_after,
     )
+
+
+def create_mfa_token(user_id: int) -> str:
+    token, _ = _create_token(
+        user_id,
+        TokenType.MFA,
+        timedelta(minutes=settings.MFA_TOKEN_EXPIRE_MINUTES),
+    )
+    return token
 
 
 def decode_token(token: str, expected_type: TokenType) -> TokenClaims:
