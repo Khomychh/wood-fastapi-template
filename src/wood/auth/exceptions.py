@@ -36,3 +36,11 @@ class MfaSetupRequiredError(Exception):
 
 class InvalidMfaCodeError(Exception):
     pass
+
+
+class PermissionDeniedError(Exception):
+    pass
+
+
+class MfaRequiredError(Exception):
+    """Персоналу без увімкненої MFA доступ закрито (STAFF_REQUIRE_MFA)"""

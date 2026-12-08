@@ -40,6 +40,7 @@ from wood.auth.schemas import (
 )
 from wood.auth.service import (
     authenticate,
+    check_mfa_rate_limit,
     confirm_mfa,
     count_unused_recovery_codes,
     create_password_reset_token,
@@ -71,14 +72,6 @@ from wood.users.schemas import UserRead, normalize_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-
-async def _check_mfa_rate_limit(user_id: int) -> None:
-    """Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
-    (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
-    """
-    await check_rate_limit("5/minute", "mfa_code", str(user_id))
-    await check_rate_limit("30/day", "mfa_code", str(user_id))
 
 
 # noinspection PyTypeChecker
@@ -385,7 +378,7 @@ async def confirm_mfa_setup(
 
     Коди відновлення повертаються лише при першому ввімкненні
     """
-    await _check_mfa_rate_limit(user.id)
+    await check_mfa_rate_limit(user.id)
     try:
         codes = await confirm_mfa(session, user, data.code)
     except MfaSetupRequiredError as e:
@@ -421,7 +414,7 @@ async def confirm_mfa_setup(
 async def verify_mfa(session: SessionDep, data: MfaVerifyRequest) -> TokenPair:
     try:
         claims = decode_token(data.mfa_token, TokenType.MFA)
-        await _check_mfa_rate_limit(claims.user_id)
+        await check_mfa_rate_limit(claims.user_id)
         return await verify_mfa_login(session, claims.user_id, data.code)
     except InvalidTokenError as e:
         raise ApiError(

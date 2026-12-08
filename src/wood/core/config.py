@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     MFA_TOKEN_EXPIRE_MINUTES: int = 5
     STAFF_REQUIRE_MFA: bool = True
 
+    ADMIN_ENABLED: bool = True
+    # Сесія адмінки: без дій закінчується за IDLE, у будь-якому разі — за MAX
+    ADMIN_SESSION_IDLE_MINUTES: int = 30
+    ADMIN_SESSION_MAX_HOURS: int = 8
+
     VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
     RESET_PASSWORD_TOKEN_EXPIRE_MINUTES: int = 30
 

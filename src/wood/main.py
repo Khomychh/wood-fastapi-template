@@ -6,8 +6,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from wood.admin.app import create_admin
 from wood.auth.router import router as auth_router
 from wood.core.config import settings
+from wood.core.db import SessionLocal
 from wood.core.errors import http_exception_handler, validation_exception_handler
 from wood.core.logging import setup_logging
 from wood.core.rate_limit import RateLimitExceededError, rate_limit_exceeded_handler
@@ -51,6 +53,10 @@ async def no_store_by_default(request: Request, call_next) -> Response:
 
 app.include_router(auth_router)
 app.include_router(users_router)
+
+
+if settings.ADMIN_ENABLED:
+    create_admin(SessionLocal).mount_to(app)
 
 
 @app.get("/")

@@ -3,6 +3,7 @@ import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -16,8 +17,10 @@ from wood.auth.exceptions import (
     InvalidEmailTokenError,
     InvalidMfaCodeError,
     MfaNotEnabledError,
+    MfaRequiredError,
     MfaSetupRequiredError,
     PasswordNotSetError,
+    PermissionDeniedError,
     UserAlreadyExistsError,
 )
 from wood.auth.mfa import (
@@ -26,6 +29,7 @@ from wood.auth.mfa import (
     generate_recovery_codes,
     generate_secret,
     hash_recovery_code,
+    normalize_code,
     provisioning_uri,
     verify_totp,
 )
@@ -55,6 +59,7 @@ from wood.auth.tokens import (
 )
 from wood.core.config import settings
 from wood.core.email import EmailSender, render_email
+from wood.core.rate_limit import check_rate_limit
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -168,24 +173,57 @@ async def verify_mfa_login(session: AsyncSession, user_id: int, code: str) -> To
     if mfa is None or mfa.secret_encrypted is None:
         raise InvalidTokenError("MFA is not enabled")
 
-    step = verify_totp(decrypt_secret(mfa.secret_encrypted), code, mfa.last_used_step)
-    if step is not None:
-        mfa.last_used_step = step
-    else:
-        recovery = await session.scalar(
-            select(MfaRecoveryCodeModel).where(
-                MfaRecoveryCodeModel.user_id == user_id,
-                MfaRecoveryCodeModel.code_hash == hash_recovery_code(code),
-                MfaRecoveryCodeModel.used_at.is_(None),
-            )
-        )
-        if recovery is None:
-            _log_login_failed("mfa", "wrong_code", user_id=user_id)
-            raise InvalidMfaCodeError
-        recovery.used_at = datetime.now(UTC)
-        logger.warning("MFA recovery code used", extra={"user_id": user_id})
-
+    await _verify_mfa_code(session, mfa, code)
     return await _complete_login(session, user, "mfa")
+
+
+def has_admin_access(user: UserModel) -> bool:
+    return user.is_superuser or user.group.name == UserGroupEnum.ADMIN
+
+
+async def login_admin(
+    session: AsyncSession, email: str, password: str, code: str
+) -> UserModel:
+    """Вхід в адмінку одним кроком: пароль, права й код MFA
+
+    Токенів не видає: сесію адмінки веде cookie самої адмінки
+    """
+    user = await authenticate(session, email, password)
+    if not has_admin_access(user):
+        _log_login_failed("admin", "not_admin", user_id=user.id)
+        raise PermissionDeniedError
+
+    mfa = await _get_mfa(session, user.id)
+    if mfa is not None and mfa.secret_encrypted is not None:
+        await check_mfa_rate_limit(user.id)
+        await _verify_mfa_code(session, mfa, normalize_code(code))
+    elif settings.STAFF_REQUIRE_MFA:
+        _log_login_failed("admin", "mfa_not_enabled", user_id=user.id)
+        raise MfaRequiredError
+
+    user.last_login_at = datetime.now(UTC)
+    await session.commit()
+    _log_login_successful("admin", user_id=user.id)
+
+    return user
+
+
+async def get_admin_user(session: AsyncSession, user_id: int) -> UserModel | None:
+    """Перевірка сесії адмінки на кожен запит: акаунт активний, права й MFA досі є"""
+    user = await session.get(UserModel, user_id)
+    if user is None or not user.is_active or not has_admin_access(user):
+        return None
+    if settings.STAFF_REQUIRE_MFA and not await get_mfa_enabled(session, user.id):
+        return None
+    return user
+
+
+async def check_mfa_rate_limit(user_id: int) -> None:
+    """Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
+    (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
+    """
+    await check_rate_limit("5/minute", "mfa_code", str(user_id))
+    await check_rate_limit("30/day", "mfa_code", str(user_id))
 
 
 async def get_or_create_oauth_user(
@@ -692,3 +730,29 @@ async def _remove_mfa(session: AsyncSession, user_id: int) -> None:
     await session.execute(
         delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user_id)
     )
+
+
+async def _verify_mfa_code(session: AsyncSession, mfa: MfaModel, code: str) -> None:
+    """Код із застосунку або невикористаний код відновлення. Без commit
+
+    Викликається лише для увімкненої MFA, тож секрет є
+    """
+    user_id = mfa.user_id
+    secret = decrypt_secret(cast(str, mfa.secret_encrypted))
+    step = verify_totp(secret, code, mfa.last_used_step)
+    if step is not None:
+        mfa.last_used_step = step
+        return
+
+    recovery = await session.scalar(
+        select(MfaRecoveryCodeModel).where(
+            MfaRecoveryCodeModel.user_id == user_id,
+            MfaRecoveryCodeModel.code_hash == hash_recovery_code(code),
+            MfaRecoveryCodeModel.used_at.is_(None),
+        )
+    )
+    if recovery is None:
+        _log_login_failed("mfa", "wrong_code", user_id=user_id)
+        raise InvalidMfaCodeError
+    recovery.used_at = datetime.now(UTC)
+    logger.warning("MFA recovery code used", extra={"user_id": user_id})
