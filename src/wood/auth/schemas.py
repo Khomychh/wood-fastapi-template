@@ -83,6 +83,7 @@ class ResetPasswordRequest(BaseModel):
 
 class MfaStatus(BaseModel):
     enabled: bool
+    recovery_codes_left: int
 
 
 class MfaSetupResponse(BaseModel):

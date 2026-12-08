@@ -12,14 +12,28 @@ from tests.helpers import (
     get_refresh_tokens,
     make_user,
 )
-from wood.auth.exceptions import EmailNotVerifiedError, InactiveUserError
-from wood.auth.models import EmailTokenModel, OAuthAccountModel, RefreshTokenModel
+from wood.auth.exceptions import (
+    EmailNotVerifiedError,
+    InactiveUserError,
+    MfaNotEnabledError,
+)
+from wood.auth.mfa import hash_recovery_code
+from wood.auth.models import (
+    EmailTokenModel,
+    MfaModel,
+    MfaRecoveryCodeModel,
+    OAuthAccountModel,
+    RefreshTokenModel,
+)
 from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.service import (
     create_verification_token,
+    get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
+    reset_mfa_by_admin,
     rotate_refresh_token,
+    send_mfa_reset_email,
     send_password_reset_email,
     send_verification_email,
 )
@@ -353,3 +367,47 @@ async def test_send_password_reset_email(monkeypatch):
     assert email.to == EMAIL
     assert "https://wood.example/reset-password?token=abc123" in email.body
     assert "17 minutes" in email.body
+
+
+# reset_mfa_by_admin
+
+
+async def make_user_with_mfa(session) -> UserModel:
+    user = await make_user(session)
+    session.add(
+        MfaModel(user_id=user.id, secret_encrypted="x", enabled_at=datetime.now(UTC))
+    )
+    session.add(
+        MfaRecoveryCodeModel(
+            user_id=user.id, code_hash=hash_recovery_code("aaaa-bbbb-cccc-dddd")
+        )
+    )
+    await session.commit()
+    return user
+
+
+async def test_admin_reset_mfa(session):
+    user = await make_user_with_mfa(session)
+    tokens = await issue_tokens(session, user.id)
+
+    await reset_mfa_by_admin(session, user, admin_id=999)
+
+    assert not await get_mfa_enabled(session, user.id)
+    assert await count(session, MfaRecoveryCodeModel) == 0
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, tokens.refresh_token)
+
+
+async def test_admin_reset_without_mfa(session):
+    user = await make_user(session)
+    with pytest.raises(MfaNotEnabledError):
+        await reset_mfa_by_admin(session, user, admin_id=999)
+
+
+async def test_send_mfa_reset_email():
+    sender = FakeEmailSender()
+
+    await send_mfa_reset_email(sender, EMAIL)
+
+    [email] = sender.sent
+    assert email.to == EMAIL

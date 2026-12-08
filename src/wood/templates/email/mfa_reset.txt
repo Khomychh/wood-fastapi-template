@@ -1,0 +1,3 @@
+Two-factor authentication has been turned off for your account by our support team after a recovery request. You can now sign in with your password or Google and turn it back on.
+
+If you didn't ask support for this, contact us right away.

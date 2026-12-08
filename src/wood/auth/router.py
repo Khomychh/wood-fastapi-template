@@ -41,6 +41,7 @@ from wood.auth.schemas import (
 from wood.auth.service import (
     authenticate,
     confirm_mfa,
+    count_unused_recovery_codes,
     create_password_reset_token,
     create_verification_token,
     disable_mfa,
@@ -332,7 +333,10 @@ async def confirm_password_reset(
 
 @router.get("/mfa", response_model=MfaStatus, responses=CURRENT_USER_RESPONSES)
 async def mfa_status(session: SessionDep, user: CurrentUser) -> MfaStatus:
-    return MfaStatus(enabled=await get_mfa_enabled(session, user.id))
+    return MfaStatus(
+        enabled=await get_mfa_enabled(session, user.id),
+        recovery_codes_left=await count_unused_recovery_codes(session, user.id),
+    )
 
 
 @router.post(

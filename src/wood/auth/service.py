@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -493,15 +493,40 @@ async def confirm_mfa(
 
 async def disable_mfa(session: AsyncSession, user: UserModel) -> None:
     """Вимикає MFA"""
-    mfa = await _get_mfa(session, user.id)
-    if mfa is None or mfa.enabled_at is None:
-        raise MfaNotEnabledError
-    await session.delete(mfa)
-    await session.execute(
-        delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user.id)
-    )
+    await _remove_mfa(session, user.id)
     await session.commit()
     logger.warning("MFA disabled", extra={"user_id": user.id})
+
+
+async def reset_mfa_by_admin(
+    session: AsyncSession, user: UserModel, admin_id: int
+) -> None:
+    """Скидає MFA користувачу, який втратив і телефон, і коди відновлення.
+
+    Викликає адмін, коли переконався, що звертається власник акаунта
+    """
+    await _remove_mfa(session, user.id)
+    await _revoke_all_refresh_tokens(session, user.id)
+    await session.commit()
+    logger.warning(
+        "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin_id}
+    )
+
+
+async def send_mfa_reset_email(sender: EmailSender, to: str) -> None:
+    body = render_email("mfa_reset")
+    await sender.send(to, "Two-factor authentication reset by support", body)
+
+
+async def count_unused_recovery_codes(session: AsyncSession, user_id: int) -> int:
+    return (
+        await session.scalars(
+            select(func.count()).where(
+                MfaRecoveryCodeModel.user_id == user_id,
+                MfaRecoveryCodeModel.used_at.is_(None),
+            )
+        )
+    ).one()
 
 
 async def regenerate_recovery_codes(
@@ -631,3 +656,14 @@ async def _complete_login(
     tokens = await issue_tokens(session, user.id)
     _log_login_successful(method, user.id)
     return tokens
+
+
+async def _remove_mfa(session: AsyncSession, user_id: int) -> None:
+    """Видаляє секрет і коди відновлення. Без commit"""
+    mfa = await _get_mfa(session, user_id)
+    if mfa is None or mfa.enabled_at is None:
+        raise MfaNotEnabledError
+    await session.delete(mfa)
+    await session.execute(
+        delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user_id)
+    )
