@@ -70,7 +70,8 @@ async def test_creates_new_user(session):
     assert user.hashed_password is None
     assert user.is_verified is True
     assert user.group.name == UserGroupEnum.USER
-    assert user.last_login_at is not None
+    # Вхід завершує _complete_login, а не пошук користувача
+    assert user.last_login_at is None
 
     account = (await session.scalars(select(OAuthAccountModel))).one()
     assert (account.provider, account.provider_user_id, account.user_id) == (

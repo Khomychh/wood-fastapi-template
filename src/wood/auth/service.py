@@ -253,9 +253,7 @@ async def get_or_create_oauth_user(
             )
         )
 
-    user.last_login_at = datetime.now(UTC)
     await session.commit()
-    _log_login_successful(info.provider, user.id)
     return user
 
 

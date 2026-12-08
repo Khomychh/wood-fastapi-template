@@ -46,7 +46,6 @@ from wood.auth.service import (
     disable_mfa,
     get_mfa_enabled,
     get_or_create_oauth_user,
-    issue_tokens,
     login_or_challenge,
     logout_all_sessions,
     logout_session,
@@ -179,7 +178,7 @@ async def refresh(session: SessionDep, data: RefreshRequest):
 @router.post(
     "/oauth/{provider}",
     dependencies=[Depends(rate_limit("10/minute"))],
-    response_model=TokenPair,
+    response_model=TokenPair | MfaChallenge,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid authorization code"},
         status.HTTP_403_FORBIDDEN: {
@@ -227,7 +226,7 @@ async def oauth_login(
             detail="User is inactive",
         ) from e
 
-    return await issue_tokens(session, user.id)
+    return await login_or_challenge(session, user, oauth_provider.name)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

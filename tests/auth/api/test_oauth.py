@@ -2,7 +2,13 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select, update
 
-from tests.helpers import EMAIL, assert_error, count, until_rate_limited
+from tests.helpers import (
+    EMAIL,
+    assert_error,
+    count,
+    totp_code,
+    until_rate_limited,
+)
 from wood.auth.dependencies import get_oauth_providers
 from wood.auth.models import OAuthAccountModel
 from wood.auth.oauth.base import OAuthError, OAuthUserInfo
@@ -146,3 +152,24 @@ async def test_invalid_code(client, session, fake_provider):
 
 async def test_oauth_rate_limited(client, fake_provider):
     await until_rate_limited(lambda _: oauth_login(client, code="bad-code"))
+
+
+async def test_mfa_user_gets_mfa_token(client, session, fake_provider, enabled_mfa):
+    r = await oauth_login(client)
+    assert r.status_code == 200
+    body = r.json()
+    assert "access_token" not in body
+
+    # Прив'язка Google-акаунта збережена, але вхід ще не завершено
+    assert await count(session, OAuthAccountModel) == 1
+    user = await session.scalar(select(UserModel).where(UserModel.email == EMAIL))
+
+    r = await client.post(
+        "/auth/mfa/verify",
+        json={
+            "mfa_token": body["mfa_token"],
+            "code": totp_code(enabled_mfa["secret"], steps_ahead=1),
+        },
+    )
+    assert r.status_code == 200
+    assert decode_token(r.json()["access_token"], TokenType.ACCESS).user_id == user.id
