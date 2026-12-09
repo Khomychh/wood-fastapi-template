@@ -12,12 +12,11 @@ x-backend-env: &backend-env
   FRONTEND_URL: https://${DOMAIN:?}
   LOG_JSON: "true"
 
-# Логи контейнерів Docker за замовчуванням ростуть без меж і з часом заповнили б диск
+# Логи — у системний журнал сервера (journald): переживають перестворення контейнерів
+# при деплої, а розмір журналу обмежує сам сервер (див. README). Docker Desktop journald
+# не має, тож для локального запуску цього compose: LOG_DRIVER=json-file
 x-logging: &logging
-  driver: json-file
-  options:
-    max-size: "10m"
-    max-file: "5"
+  driver: ${LOG_DRIVER:-journald}
 
 x-backend: &backend
   build: ../backend

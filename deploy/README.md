@@ -22,6 +22,15 @@
 5. Годинник: `timedatectl` має показувати `System clock synchronized: yes`. Коди MFA
    залежать від часу, і з годинником, що відстає, вони перестануть підходити.
    Якщо `no`: `sudo timedatectl set-ntp true`.
+6. Журнал (journald), куди Docker пише логи контейнерів: зберігати на диску й обмежити
+   розміром, а собі дати право його читати.
+   ```
+   sudo mkdir -p /etc/systemd/journald.conf.d
+   printf '[Journal]\nStorage=persistent\nSystemMaxUse=1G\n' | sudo tee /etc/systemd/journald.conf.d/size.conf
+   sudo systemctl restart systemd-journald
+   sudo usermod -aG systemd-journal $USER
+   ```
+   Коли журнал досягає 1 ГБ, найстаріші записи видаляються.
 
 ## Перше розгортання
 ```
@@ -153,7 +162,13 @@ docker compose up -d --build
 
 ## Діагностика
 - Статус сервісів: `docker compose ps`
-- Логи (JSON): `docker compose logs -f api`, а також `caddy`, `migrate`, `db`
+- Логи поточних контейнерів: `docker compose logs -f api`, а також `caddy`, `migrate`, `db`
+- Логи з історією, зокрема попередніх версій до деплою, — у журналі сервера:
+  ```
+  journalctl CONTAINER_NAME=wood-prod-api-1 -f                # наживо
+  journalctl CONTAINER_NAME=wood-prod-api-1 --since yesterday -o cat | grep WARNING
+  ```
+  `-o cat` друкує лише сам запис застосунку (JSON), без службових полів журналу.
 - Сертифікат не отримується: домен не вказує на сервер або закриті 80/443 — дивись `docker compose logs caddy`
 - Перезапуск застосунку: `docker compose restart api`
 
