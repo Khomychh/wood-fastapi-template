@@ -45,13 +45,39 @@ docker compose exec api wood create_superuser --email you@example.com
 без MFA персонал до адмінки не допускається.
 
 ## Оновлення
+Автоматично: push у `main` → тести → CI запускає на сервері `update.sh`. Вручну те саме:
 ```
-cd app && git pull
-cd deploy && docker compose up -d --build
+./update.sh
 ```
-Образ перезбирається, `migrate` застосовує нові міграції, і лише після цього стартує нова
-версія застосунку. Якщо міграція впала, застосунок не оновиться: дивись
-`docker compose logs migrate`. Перед оновленням з міграціями варто зробити бекап.
+Скрипт робить бекап БД, `git pull` і перезбирає стек; `migrate` застосовує міграції
+до старту нової версії. Якщо міграція впала, застосунок не оновиться: дивись
+`docker compose logs migrate`. Код на сервері не правиться: інакше `git pull --ff-only`
+зупинить деплой.
+
+## Автоматичний деплой
+Налаштовується один раз.
+
+1. **Сервер читає репозиторій.** Для приватного репозиторію на сервері:
+   `ssh-keygen -t ed25519 -f ~/.ssh/github_repo -N ""`, публічну частину додай у GitHub:
+   Settings → Deploy keys (без права запису). У `~/.ssh/config`:
+   ```
+   Host github.com
+       IdentityFile ~/.ssh/github_repo
+   ```
+   Клонуй через `git@github.com:...`, гілка — `main`.
+2. **CI заходить на сервер.** На своєму комп'ютері:
+   `ssh-keygen -t ed25519 -f deploy_ci -N "" -C github-actions-deploy`.
+   Публічну частину (`deploy_ci.pub`) допиши в `~/.ssh/authorized_keys` на сервері
+   з обмеженням — цим ключем можна лише запустити оновлення:
+   ```
+   restrict,command="/home/<user>/app/deploy/update.sh" ssh-ed25519 AAAA... github-actions-deploy
+   ```
+3. **Секрети в GitHub:** Settings → Environments → створи `production`, у ньому секрети:
+   - `DEPLOY_SSH_KEY` — вміст приватного `deploy_ci` (після цього файл з комп'ютера видали);
+   - `DEPLOY_TARGET` — `<user>@<домен або IP>`;
+   - `DEPLOY_KNOWN_HOSTS` — вивід `ssh-keyscan <домен або IP>`. Звір відбиток із тим,
+     що на сервері показує `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`:
+     так CI не підключиться до підмінного сервера.
 
 ## Бекапи БД
 `./backup.sh` робить стиснений дамп у `deploy/backups/` і видаляє копії, старші

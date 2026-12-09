@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "backend/**"
+      - "deploy/**"
       - ".github/workflows/backend.yml"
 
 defaults:
@@ -71,3 +72,30 @@ jobs:
 
       - name: Build image
         run: docker build -t backend .
+
+  # Після зелених тестів і збірки push у main оновлює прод: CI заходить на сервер по SSH,
+  # а ключ там дозволяє лише запуск deploy/update.sh (див. deploy/README.md)
+  deploy:
+    needs: [check, image]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    # Два деплої одночасно не йдуть: наступний чекає, поки закінчиться попередній
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Deploy
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          install -m 600 /dev/null ~/.ssh/deploy_key
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$TARGET"
