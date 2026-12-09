@@ -27,6 +27,7 @@ from wood.auth.exceptions import (
 )
 from wood.auth.oauth.base import OAuthError
 from wood.auth.schemas import (
+    AcceptInviteRequest,
     AccessToken,
     EmailTokenRequest,
     ForgotPasswordRequest,
@@ -44,6 +45,7 @@ from wood.auth.schemas import (
     UserCreate,
 )
 from wood.auth.service import (
+    accept_invite,
     authenticate,
     check_mfa_rate_limit,
     confirm_mfa,
@@ -369,6 +371,25 @@ async def confirm_password_reset(
 ) -> None:
     try:
         await reset_password(session, data.token, data.new_password)
+    except InvalidEmailTokenError as e:
+        raise ApiError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_email_token",
+            detail="Invalid or expired token",
+        ) from e
+
+
+# noinspection PyTypeChecker
+@router.post(
+    "/accept-invite",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "Invalid or expired token"},
+    },
+)
+async def accept_invitation(session: SessionDep, data: AcceptInviteRequest) -> None:
+    try:
+        await accept_invite(session, data.token, data.password)
     except InvalidEmailTokenError as e:
         raise ApiError(
             status_code=status.HTTP_400_BAD_REQUEST,

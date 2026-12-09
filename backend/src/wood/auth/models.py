@@ -55,6 +55,7 @@ class RefreshTokenModel(TimestampMixin, Base):
 class EmailTokenPurpose(enum.StrEnum):
     VERIFY_EMAIL = "verify_email"
     RESET_PASSWORD = "reset_password"
+    INVITE = "invite"
 
 
 class EmailTokenModel(TimestampMixin, Base):

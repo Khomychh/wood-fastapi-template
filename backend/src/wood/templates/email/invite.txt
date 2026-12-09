@@ -1,0 +1,4 @@
+You have been invited to {{ app_name }}. Open this link to set your password:
+{{ link }}
+
+The link is valid for {{ days }} days. If you did not expect this invitation, ignore this email.
