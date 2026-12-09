@@ -59,6 +59,8 @@ class AdminAuthProvider(AuthProvider):
             request.session.clear()
             return None
 
+        # Розділи адмінки беруть звідси, хто виконує дію (admin_user зайняте бібліотекою)
+        request.state.staff_user = user
         return AdminUser(username=user.email)
 
     async def logout(self, request: Request) -> None:

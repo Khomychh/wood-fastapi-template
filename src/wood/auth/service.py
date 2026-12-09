@@ -218,6 +218,82 @@ async def get_admin_user(session: AsyncSession, user_id: int) -> UserModel | Non
     return user
 
 
+def can_manage_user(admin: UserModel, user: UserModel) -> bool:
+    """Чи може адмін змінювати цього користувача в адмінці.
+
+    Власника системи — ні: ним керує лише CLI. Інших адмінів — лише власник.
+    Звідси ж випливає, що себе змінити не можна
+    """
+    if user.is_superuser:
+        return False
+    return admin.is_superuser or not has_admin_access(user)
+
+
+async def deactivate_user_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    """Блокує акаунт і закриває його сесії"""
+    _check_can_manage(admin, user)
+    user.is_active = False
+    await _revoke_all_refresh_tokens(session, user.id)
+    await session.commit()
+    logger.warning(
+        "User deactivated by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def activate_user_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    _check_can_manage(admin, user)
+    user.is_active = True
+    await session.commit()
+    logger.warning(
+        "User activated by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def revoke_sessions_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    _check_can_manage(admin, user)
+    await _revoke_all_refresh_tokens(session, user.id)
+    await session.commit()
+    logger.warning(
+        "Sessions revoked by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def change_group_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel, group: UserGroupEnum
+) -> None:
+    """Групу admin призначає лише власник системи: це доступ до адмінки"""
+    _check_can_manage(admin, user)
+    if group == UserGroupEnum.ADMIN and not admin.is_superuser:
+        raise PermissionDeniedError
+
+    old_group = user.group.name
+    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
+    user.group = (await session.scalars(stmt)).one()
+    await session.commit()
+    logger.warning(
+        "Group changed by admin",
+        extra={
+            "user_id": user.id,
+            "admin_id": admin.id,
+            "old_group": old_group,
+            "new_group": group,
+        },
+    )
+
+
+async def get_linked_providers(session: AsyncSession, user_id: int) -> list[str]:
+    stmt = select(OAuthAccountModel.provider).where(
+        OAuthAccountModel.user_id == user_id
+    )
+    return list(await session.scalars(stmt))
+
+
 async def check_mfa_rate_limit(user_id: int) -> None:
     """Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
     (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
@@ -533,17 +609,18 @@ async def disable_mfa(session: AsyncSession, user: UserModel) -> None:
 
 
 async def reset_mfa_by_admin(
-    session: AsyncSession, user: UserModel, admin_id: int
+    session: AsyncSession, admin: UserModel, user: UserModel
 ) -> None:
     """Скидає MFA користувачу, який втратив і телефон, і коди відновлення.
 
     Викликає адмін, коли переконався, що звертається власник акаунта
     """
+    _check_can_manage(admin, user)
     await _remove_mfa(session, user.id)
     await _revoke_all_refresh_tokens(session, user.id)
     await session.commit()
     logger.warning(
-        "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin_id}
+        "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin.id}
     )
 
 
@@ -756,3 +833,8 @@ async def _verify_mfa_code(session: AsyncSession, mfa: MfaModel, code: str) -> N
         raise InvalidMfaCodeError
     recovery.used_at = datetime.now(UTC)
     logger.warning("MFA recovery code used", extra={"user_id": user_id})
+
+
+def _check_can_manage(admin: UserModel, user: UserModel) -> None:
+    if not can_manage_user(admin, user):
+        raise PermissionDeniedError

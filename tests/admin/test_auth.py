@@ -1,70 +1,12 @@
 import re
-from datetime import UTC, datetime
 
 import pytest
-from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, update
 
-from tests.helpers import EMAIL, PASSWORD, make_user, totp_code
-from wood.admin.app import create_admin
-from wood.auth.mfa import encrypt_secret, generate_secret
+from tests.helpers import admin_login, enable_mfa, make_admin, totp_code
 from wood.auth.models import MfaModel
-from wood.auth.passwords import hash_password
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
-
-
-@pytest.fixture
-async def admin_client(session_factory):
-    app = FastAPI()
-    create_admin(session_factory).mount_to(app)
-    # https: cookie сесії адмінки має прапорець Secure
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="https://test") as client:
-        yield client
-
-
-async def make_admin(
-    session, *, superuser: bool = True, group: UserGroupEnum = UserGroupEnum.USER
-) -> UserModel:
-    user = await make_user(session, hashed_password=hash_password(PASSWORD))
-    user.is_superuser = superuser
-    user.group = await session.scalar(
-        select(UserGroupModel).where(UserGroupModel.name == group)
-    )
-    await session.commit()
-    return user
-
-
-async def enable_mfa(session, user: UserModel) -> str:
-    secret = generate_secret()
-    session.add(
-        MfaModel(
-            user_id=user.id,
-            secret_encrypted=encrypt_secret(secret),
-            enabled_at=datetime.now(UTC),
-        )
-    )
-    await session.commit()
-    return secret
-
-
-async def admin_login(client, code: str = "", password: str = PASSWORD):
-    """Форма входу з CSRF-токеном, як у браузері"""
-    page = await client.get("/admin/login")
-    assert 'name="code"' in page.text  # поле коду з нашого шаблону
-    csrf = re.search(r'name="csrftoken" value="([^"]+)"', page.text)
-    assert csrf is not None
-    return await client.post(
-        "/admin/login",
-        data={
-            "username": EMAIL,
-            "password": password,
-            "code": code,
-            "csrftoken": csrf.group(1),
-        },
-    )
+from wood.users.models import UserGroupEnum, UserModel
 
 
 async def is_logged_in(client) -> bool:
