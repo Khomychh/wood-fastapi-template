@@ -14,7 +14,16 @@ class TokenPair(BaseModel):
 
 
 class RefreshRequest(BaseModel):
+    """Refresh-токен у тілі: так його надсилає нативний застосунок"""
+
     refresh_token: str
+
+
+class AccessToken(BaseModel):
+    """Відповідь входу: refresh-токен не тут, а в httpOnly cookie"""
+
+    access_token: str
+    token_type: str = "bearer"
 
 
 class OAuthLoginRequest(BaseModel):

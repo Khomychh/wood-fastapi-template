@@ -1,12 +1,13 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, status
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from wood.auth.dependencies import (
     CURRENT_USER_RESPONSES,
     CurrentUser,
+    NativeClient,
     OAuthProviderDep,
     RecentlyAuthenticatedUser,
 )
@@ -23,6 +24,7 @@ from wood.auth.exceptions import (
 )
 from wood.auth.oauth.base import OAuthError
 from wood.auth.schemas import (
+    AccessToken,
     EmailTokenRequest,
     ForgotPasswordRequest,
     MfaChallenge,
@@ -65,6 +67,7 @@ from wood.auth.service import (
     verify_mfa_login,
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
+from wood.core.config import API_PREFIX, settings
 from wood.core.dependencies import EmailSenderDep, SessionDep, rate_limit
 from wood.core.errors import ApiError
 from wood.core.rate_limit import check_rate_limit
@@ -72,6 +75,33 @@ from wood.users.schemas import UserRead, normalize_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+REFRESH_COOKIE = "refresh_token"
+# Браузер надсилає cookie лише на /api/auth/..., а не з кожним запитом до API
+REFRESH_COOKIE_PATH = f"{API_PREFIX}{router.prefix}"
+
+
+def _with_refresh_cookie(response: Response, tokens: TokenPair) -> AccessToken:
+    """Refresh-токен кладе в httpOnly cookie (JavaScript його не прочитає), access віддає в тілі"""
+    response.set_cookie(
+        REFRESH_COOKIE,
+        tokens.refresh_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        path=REFRESH_COOKIE_PATH,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+    return AccessToken(access_token=tokens.access_token)
+
+
+def _deliver_tokens(
+    response: Response, tokens: TokenPair, native: bool
+) -> TokenPair | AccessToken:
+    """Нативному застосунку — обидва токени в тілі, браузеру — refresh у cookie"""
+    if native:
+        return tokens
+    return _with_refresh_cookie(response, tokens)
 
 
 # noinspection PyTypeChecker
@@ -110,14 +140,17 @@ async def register(
 @router.post(
     "/login",
     dependencies=[Depends(rate_limit("10/minute"))],
-    response_model=TokenPair | MfaChallenge,
+    response_model=TokenPair | AccessToken | MfaChallenge,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid email or password"},
         status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
     },
 )
 async def login(
-    session: SessionDep, form: Annotated[OAuth2PasswordRequestForm, Depends()]
+    session: SessionDep,
+    form: Annotated[OAuth2PasswordRequestForm, Depends()],
+    response: Response,
+    native: NativeClient,
 ):
     # Перебір пароля одного акаунта з багатьох IP
     await check_rate_limit("5/minute", "login", normalize_email(form.username))
@@ -138,21 +171,36 @@ async def login(
             detail="User is inactive",
         ) from e
 
-    return await login_or_challenge(session, user, "password")
+    result = await login_or_challenge(session, user, "password")
+    if isinstance(result, MfaChallenge):
+        return result
+    return _deliver_tokens(response, result, native)
 
 
 # noinspection PyTypeChecker
 @router.post(
     "/refresh",
-    response_model=TokenPair,
+    response_model=TokenPair | AccessToken,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid refresh token"},
         status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
     },
 )
-async def refresh(session: SessionDep, data: RefreshRequest):
+async def refresh(
+    session: SessionDep,
+    response: Response,
+    data: RefreshRequest | None = None,
+    # Без cookie — порожній рядок: він не розбереться як токен, тож теж 401
+    refresh_token: Annotated[str, Cookie()] = "",
+):
+    # Токен у тілі — нативний застосунок, у cookie — браузер. Відповідь іде туди ж, звідки
+    # прийшов токен: cookie ніколи не обмінюється на токен у тілі, інакше чужий скрипт
+    # на сторінці отримав би refresh-токен
+    native = data is not None
     try:
-        return await rotate_refresh_token(session, data.refresh_token)
+        tokens = await rotate_refresh_token(
+            session, data.refresh_token if native else refresh_token
+        )
     except InvalidTokenError as e:
         raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -166,13 +214,14 @@ async def refresh(session: SessionDep, data: RefreshRequest):
             code="user_inactive",
             detail="User is inactive",
         ) from e
+    return _deliver_tokens(response, tokens, native)
 
 
 # noinspection PyTypeChecker
 @router.post(
     "/oauth/{provider}",
     dependencies=[Depends(rate_limit("10/minute"))],
-    response_model=TokenPair | MfaChallenge,
+    response_model=TokenPair | AccessToken | MfaChallenge,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid authorization code"},
         status.HTTP_403_FORBIDDEN: {
@@ -185,6 +234,8 @@ async def oauth_login(
     session: SessionDep,
     oauth_provider: OAuthProviderDep,
     data: OAuthLoginRequest,
+    response: Response,
+    native: NativeClient,
 ):
     try:
         info = await oauth_provider.exchange_code(
@@ -220,12 +271,31 @@ async def oauth_login(
             detail="User is inactive",
         ) from e
 
-    return await login_or_challenge(session, user, oauth_provider.name)
+    result = await login_or_challenge(session, user, oauth_provider.name)
+    if isinstance(result, MfaChallenge):
+        return result
+    return _deliver_tokens(response, result, native)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(session: SessionDep, data: RefreshRequest) -> None:
-    await logout_session(session, data.refresh_token)
+async def logout(
+    session: SessionDep,
+    response: Response,
+    data: RefreshRequest | None = None,
+    refresh_token: Annotated[str, Cookie()] = "",
+) -> None:
+    # Нативний застосунок надсилає токен у тілі, браузер — у cookie.
+    # Невалідний чи порожній токен сервіс мовчки ігнорує
+    await logout_session(
+        session, data.refresh_token if data is not None else refresh_token
+    )
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=REFRESH_COOKIE_PATH,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
 
 
 @router.post(
@@ -404,18 +474,23 @@ async def confirm_mfa_setup(
 # noinspection PyTypeChecker
 @router.post(
     "/mfa/verify",
-    response_model=TokenPair,
+    response_model=TokenPair | AccessToken,
     responses={
         status.HTTP_400_BAD_REQUEST: {"description": "Invalid code"},
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid or expired MFA token"},
         status.HTTP_403_FORBIDDEN: {"description": "User is inactive"},
     },
 )
-async def verify_mfa(session: SessionDep, data: MfaVerifyRequest) -> TokenPair:
+async def verify_mfa(
+    session: SessionDep,
+    data: MfaVerifyRequest,
+    response: Response,
+    native: NativeClient,
+) -> TokenPair | AccessToken:
     try:
         claims = decode_token(data.mfa_token, TokenType.MFA)
         await check_mfa_rate_limit(claims.user_id)
-        return await verify_mfa_login(session, claims.user_id, data.code)
+        tokens = await verify_mfa_login(session, claims.user_id, data.code)
     except InvalidTokenError as e:
         raise ApiError(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -434,6 +509,7 @@ async def verify_mfa(session: SessionDep, data: MfaVerifyRequest) -> TokenPair:
             code="invalid_mfa_code",
             detail="Invalid code",
         ) from e
+    return _deliver_tokens(response, tokens, native)
 
 
 @router.post(

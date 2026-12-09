@@ -4,6 +4,9 @@ from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Префікс усіх маршрутів API: фронтенд і API можна віддати з одного домену за проксі
+API_PREFIX = "/api"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env")

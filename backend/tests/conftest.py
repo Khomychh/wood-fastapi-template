@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import pytest
 import pytest_asyncio
@@ -85,7 +86,13 @@ async def client(session_factory, email_sender) -> AsyncIterator[AsyncClient]:
     # Жоден тест API не надсилає справжніх листів
     app.dependency_overrides[get_email_sender] = lambda: email_sender
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    # /api — як у фронтенду: тести пишуть "/auth/login", а запит іде на /api/auth/login.
+    # https — бо cookie з refresh-токеном має прапорець Secure
+    # Клієнт не запам'ятовує cookie: кожен тест передає refresh-токен явно
+    no_cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
+    async with AsyncClient(
+        transport=transport, base_url="https://test/api", cookies=no_cookies
+    ) as client:
         yield client
     app.dependency_overrides.clear()
 

@@ -4,8 +4,10 @@ from sqlalchemy import select, update
 
 from tests.helpers import (
     EMAIL,
+    NATIVE,
     assert_error,
     count,
+    refresh_cookie,
     totp_code,
     until_rate_limited,
 )
@@ -55,9 +57,12 @@ def fake_provider(client):
     return provider
 
 
-async def oauth_login(client, code: str = GOOD_CODE, url: str = URL):
+async def oauth_login(
+    client, code: str = GOOD_CODE, url: str = URL, headers: dict | None = None
+):
     return await client.post(
         url,
+        headers=headers,
         json={
             "code": code,
             "code_verifier": CODE_VERIFIER,
@@ -75,7 +80,7 @@ async def test_creates_user_returns_tokens(client, session, fake_provider):
     user = await session.scalar(select(UserModel).where(UserModel.email == EMAIL))
     assert user is not None
     assert decode_token(body["access_token"], TokenType.ACCESS).user_id == user.id
-    assert decode_token(body["refresh_token"], TokenType.REFRESH).user_id == user.id
+    assert decode_token(refresh_cookie(r), TokenType.REFRESH).user_id == user.id
     assert await count(session, OAuthAccountModel) == 1
 
 
@@ -173,3 +178,10 @@ async def test_mfa_user_gets_mfa_token(client, session, fake_provider, enabled_m
     )
     assert r.status_code == 200
     assert decode_token(r.json()["access_token"], TokenType.ACCESS).user_id == user.id
+
+
+async def test_native_client_gets_both_tokens_in_body(client, fake_provider):
+    r = await oauth_login(client, headers=NATIVE)
+    assert r.status_code == 200
+    assert "refresh_token" in r.json()
+    assert "set-cookie" not in r.headers

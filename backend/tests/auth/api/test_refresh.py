@@ -3,7 +3,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, update
 
-from tests.helpers import assert_error, assert_unauthorized, bearer, login, refresh
+from tests.helpers import (
+    NATIVE,
+    assert_error,
+    assert_unauthorized,
+    bearer,
+    login,
+    refresh,
+    refresh_cookie,
+)
 from wood.auth.models import RefreshTokenModel
 from wood.auth.tokens import (
     TokenType,
@@ -27,7 +35,7 @@ async def test_refresh_success(client, registered, tokens):
     body = r.json()
     assert body["token_type"] == "bearer"
     access_claims = decode_token(body["access_token"], TokenType.ACCESS)
-    refresh_claims = decode_token(body["refresh_token"], TokenType.REFRESH)
+    refresh_claims = decode_token(refresh_cookie(r), TokenType.REFRESH)
     assert access_claims.user_id == refresh_claims.user_id == registered["id"]
 
 
@@ -41,10 +49,10 @@ async def test_old_refresh_token_rejected_after_rotation(client, tokens):
 async def test_reused_refresh_token_revokes_new_one(client, tokens):
     """Хтось використав старий токен — вважаємо, що його вкрали.
     Новий токен, виданий при ротації, теж перестає працювати."""
-    new = (await refresh(client, tokens["refresh_token"])).json()
+    new = refresh_cookie(await refresh(client, tokens["refresh_token"]))
 
     assert_unauthorized(await refresh(client, tokens["refresh_token"]))
-    assert_unauthorized(await refresh(client, new["refresh_token"]))
+    assert_unauthorized(await refresh(client, new))
 
 
 async def test_new_access_token_works(client, registered, tokens):
@@ -56,10 +64,10 @@ async def test_new_access_token_works(client, registered, tokens):
 
 
 async def test_new_refresh_token_can_be_used_again(client, tokens):
-    first = (await refresh(client, tokens["refresh_token"])).json()
-    assert first["refresh_token"] != tokens["refresh_token"]
+    first = refresh_cookie(await refresh(client, tokens["refresh_token"]))
+    assert first != tokens["refresh_token"]
 
-    r = await refresh(client, first["refresh_token"])
+    r = await refresh(client, first)
     assert r.status_code == 200
 
 
@@ -99,14 +107,32 @@ async def test_refresh_inactive_user(client, session, registered, tokens):
     assert_error(r, 403, "user_inactive")
 
 
-async def test_refresh_empty_body(client):
-    r = await client.post(URL, json={})
-    assert r.status_code == 422
+async def test_refresh_without_cookie(client):
+    assert_unauthorized(await client.post(URL), "invalid_refresh_token")
 
 
-async def test_refresh_token_in_query_rejected(client, tokens):
-    r = await client.post(URL, params={"refresh_token": tokens["refresh_token"]})
-    assert r.status_code == 422
+async def test_native_refresh_in_body(client, registered, tokens):
+    r = await client.post(URL, json={"refresh_token": tokens["refresh_token"]})
+    assert r.status_code == 200
+
+    body = r.json()
+    assert (
+        decode_token(body["refresh_token"], TokenType.REFRESH).user_id
+        == registered["id"]
+    )
+    assert "set-cookie" not in r.headers
+    # Старий токен відкликано так само, як при refresh через cookie
+    assert_unauthorized(await refresh(client, tokens["refresh_token"]))
+
+
+async def test_cookie_never_exchanged_for_token_in_body(client, tokens):
+    """Чужий скрипт на сторінці не отримає refresh-токен, навіть назвавшись нативним"""
+    r = await client.post(
+        URL, headers={**NATIVE, "Cookie": f"refresh_token={tokens['refresh_token']}"}
+    )
+    assert r.status_code == 200
+    assert "refresh_token" not in r.json()
+    assert refresh_cookie(r)
 
 
 async def test_refresh_keeps_login_time(client, session, tokens):

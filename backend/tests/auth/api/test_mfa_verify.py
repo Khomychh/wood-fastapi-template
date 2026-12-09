@@ -1,10 +1,13 @@
 from sqlalchemy import update
 
 from tests.helpers import (
+    NATIVE,
     assert_error,
     bearer,
     login,
     make_user,
+    refresh,
+    refresh_cookie,
     totp_code,
     until_rate_limited,
 )
@@ -32,6 +35,7 @@ def next_code(enabled_mfa) -> str:
 async def test_verify_with_app_code(client, enabled_mfa):
     r = await verify(client, await get_mfa_token(client), next_code(enabled_mfa))
     assert r.status_code == 200
+    assert (await refresh(client, refresh_cookie(r))).status_code == 200
 
     # Вхід свіжий: дія, яка вимагає нещодавнього входу, проходить
     r = await client.post("/auth/mfa/setup", headers=bearer(r.json()["access_token"]))
@@ -107,3 +111,15 @@ async def test_verify_inactive_user(client, session, registered, enabled_mfa):
 async def test_verify_rate_limited(client, enabled_mfa):
     mfa_token = await get_mfa_token(client)
     await until_rate_limited(lambda _: verify(client, mfa_token, "000000"))
+
+
+async def test_native_client_gets_both_tokens_in_body(client, enabled_mfa):
+    mfa_token = await get_mfa_token(client)
+    r = await client.post(
+        URL,
+        json={"mfa_token": mfa_token, "code": next_code(enabled_mfa)},
+        headers=NATIVE,
+    )
+    assert r.status_code == 200
+    assert "refresh_token" in r.json()
+    assert "set-cookie" not in r.headers

@@ -87,14 +87,26 @@ def assert_error(r, status_code: int, code: str) -> None:
     assert r.json()["code"] == code
 
 
+# Нативний застосунок: токени в тілі, а не в cookie
+NATIVE = {"X-Client": "native"}
+
+
+def refresh_cookie(r: Response) -> str:
+    """Refresh-токен з cookie відповіді входу чи refresh"""
+    return r.cookies["refresh_token"]
+
+
 async def login(client, email: str = EMAIL, password: str = PASSWORD) -> dict[str, str]:
+    """Тіло відповіді й cookie разом: access_token і refresh_token, або mfa_token"""
     r = await client.post("/auth/login", data={"username": email, "password": password})
     assert r.status_code == 200
-    return r.json()
+    return {**r.json(), **r.cookies}
 
 
-async def refresh(client, token: str):
-    return await client.post("/auth/refresh", json={"refresh_token": token})
+async def refresh(client, token: str) -> Response:
+    return await client.post(
+        "/auth/refresh", headers={"Cookie": f"refresh_token={token}"}
+    )
 
 
 @dataclass
