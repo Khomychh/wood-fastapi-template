@@ -43,7 +43,7 @@ class Settings(BaseSettings):
 
     FRONTEND_URL: str = "http://localhost:3000"
     # Де зберігаються лічильники rate limits. Пам'ять процесу - лише для одного процесу.
-    # Кілька воркерів чи серверів: async+redis://host:6379 (потрібен limits[async-redis])
+    # Кілька воркерів чи серверів: async+redis://host:6379
     RATE_LIMIT_STORAGE_URL: str = "async+memory://"
 
     EMAIL_FROM: str = "Wood <noreply@wood.local>"

@@ -24,5 +24,16 @@ services:
       - "1025:1025" # SMTP
       - "8025:8025" # webinterface
 
+  redis:
+    image: redis:8-alpine
+    container_name: wood_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
 volumes:
   psdata:
