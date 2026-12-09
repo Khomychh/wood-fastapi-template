@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -19,7 +19,7 @@ from wood.users.router import router as users_router
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     setup_logging()
     yield
 
@@ -35,13 +35,14 @@ app = FastAPI(
     title="Wood API",
     lifespan=lifespan,
     generate_unique_id_function=generate_operation_id,
+    # Через параметр, а не add_exception_handler: Starlette там чекає обробник
+    # саме для Exception і не приймає вужчий, хоч він і правильний
+    exception_handlers={
+        RateLimitExceededError: rate_limit_exceeded_handler,
+        StarletteHTTPException: http_exception_handler,
+        RequestValidationError: validation_exception_handler,
+    },
 )
-# noinspection PyTypeChecker
-app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)
-# noinspection PyTypeChecker
-app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-# noinspection PyTypeChecker
-app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
 # Фронтенд на іншому домені. credentials — щоб браузер надсилав і приймав cookie з refresh-токеном
 # noinspection PyTypeChecker

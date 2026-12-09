@@ -52,6 +52,9 @@ jobs:
       - name: Format
         run: uv run ruff format --check .
 
+      - name: Types
+        run: uv run ty check
+
       - name: Create test database
         run: psql -h localhost -U postgres -c "CREATE DATABASE postgres_test"
         env:

@@ -10,6 +10,7 @@
 - Запуск: `uv run fastapi dev src/wood/main.py`
 - Тести: `uv run pytest`; швидкі, без БД: `uv run pytest -m "not db"`
 - Лінтер: `uv run ruff check . && uv run ruff format .`
+- Типи: `uv run ty check` (лише `src`, тести не перевіряються)
 - Міграція: `uv run alembic revision --autogenerate -m "..."` → `uv run alembic upgrade head`
 
 ## Правила
@@ -29,4 +30,4 @@
 - Не чіпай фіктивний хеш паролів і логіку прив'язки OAuth без мого підтвердження — це захист.
 
 ## Після змін
-Запусти тести й ruff. Не кажи «готово», поки щось падає.
+Запусти тести, ruff і ty. Не кажи «готово», поки щось падає.

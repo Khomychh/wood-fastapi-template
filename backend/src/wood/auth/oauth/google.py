@@ -65,7 +65,7 @@ class GoogleProvider:
 
         return OAuthUserInfo(
             provider=self.name,
-            sub=payload.get("sub"),
+            sub=payload["sub"],  # Обов'язкове поле, jwt.decode уже перевірив
             email=email,
             email_verified=payload.get("email_verified") is True,
         )

@@ -115,9 +115,10 @@ def decode_token(token: str, expected_type: TokenType) -> TokenClaims:
             raise InvalidTokenError("Invalid token type")
         auth_time = payload.get("auth_time")
         return TokenClaims(
-            user_id=int(payload.get("sub")),
-            jti=payload.get("jti"),
-            expires_at=datetime.fromtimestamp(payload.get("exp"), UTC),
+            # [] а не get(): ці поля обов'язкові (require вище), тож вони точно є
+            user_id=int(payload["sub"]),
+            jti=payload["jti"],
+            expires_at=datetime.fromtimestamp(payload["exp"], UTC),
             auth_time=(
                 datetime.fromtimestamp(auth_time, UTC)
                 if auth_time is not None

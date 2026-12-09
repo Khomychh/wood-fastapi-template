@@ -39,10 +39,15 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "ruff>=0.17.4",
+    "ty>=1.3.0",
 ]
 
 [tool.ruff]
 extend-exclude = ["migrations/versions"]
+
+[tool.ty.src]
+# Тести не перевіряються: вони навмисно підставляють заглушки замість справжніх об'єктів
+include = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
