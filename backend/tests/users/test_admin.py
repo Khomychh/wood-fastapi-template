@@ -1,19 +1,24 @@
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from tests.helpers import (
+    PASSWORD,
     admin_login,
     enable_mfa,
     make_admin,
     make_user,
+    token_from_email,
     totp_code,
 )
+from wood.auth.exceptions import InvalidEmailTokenError
 from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
-from wood.auth.service import issue_tokens
+from wood.auth.service import accept_invite, invite_user_by_admin, issue_tokens
+from wood.core.config import settings
 from wood.users.models import UserGroupEnum, UserModel
 
 PLAYER_EMAIL = "player@example.com"
+INVITED = "invited@example.com"
 
 
 @pytest.fixture
@@ -32,6 +37,20 @@ async def run_action(client, user: UserModel, name: str, data: dict | None = Non
         data=data,
         headers={"X-CSRFToken": client.cookies["starlette_admin_csrftoken"]},
     )
+
+
+async def run_batch_action(client, name: str, data: dict):
+    """Дія з кнопки над списком, без вибраних рядків"""
+    return await client.post(
+        "/admin/_api/users/action",
+        params={"name": name},
+        data=data,
+        headers={"X-CSRFToken": client.cookies["starlette_admin_csrftoken"]},
+    )
+
+
+async def find_user(session, email: str) -> UserModel | None:
+    return await session.scalar(select(UserModel).where(UserModel.email == email))
 
 
 async def test_detail_shows_oauth_but_not_password_hash(
@@ -114,3 +133,120 @@ async def test_group_admin_cannot_touch_owner(session, admin_client):
     assert r.status_code == 400
     await session.refresh(owner)
     assert owner.is_active is True
+
+
+async def test_invite_sends_email(session, admin_client, logged_in, email_sender):
+    r = await run_batch_action(
+        admin_client, "invite", {"email": " Invited@Example.COM", "group": "moderator"}
+    )
+
+    assert r.status_code == 200
+    user = await find_user(session, INVITED)
+    assert user is not None
+    assert user.group.name == UserGroupEnum.MODERATOR
+    [email] = email_sender.sent
+    assert email.to == INVITED
+    assert "/accept-invite?token=" in email.body
+    # Посилання з листа справді працює
+    await accept_invite(session, token_from_email(email), PASSWORD)
+
+
+async def test_invite_works_with_registration_closed(
+    session, admin_client, logged_in, email_sender, monkeypatch
+):
+    # Головний сценарій закритої системи: акаунти з'являються лише через запрошення
+    monkeypatch.setattr(settings, "REGISTRATION_OPEN", False)
+
+    r = await run_batch_action(
+        admin_client, "invite", {"email": INVITED, "group": "user"}
+    )
+
+    assert r.status_code == 200
+    assert await find_user(session, INVITED) is not None
+    [email] = email_sender.sent
+    assert email.to == INVITED
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"email": "not-an-email", "group": "user"}, id="bad-email"),
+        pytest.param({"email": INVITED, "group": "owner"}, id="unknown-group"),
+        pytest.param({"group": "user"}, id="no-email"),
+    ],
+)
+async def test_invite_invalid_input(
+    session, admin_client, logged_in, email_sender, data
+):
+    r = await run_batch_action(admin_client, "invite", data)
+
+    assert r.status_code == 400
+    assert await find_user(session, INVITED) is None
+    assert email_sender.sent == []
+
+
+async def test_invite_existing_email(session, admin_client, logged_in, email_sender):
+    await make_user(session, email=INVITED)
+
+    r = await run_batch_action(
+        admin_client, "invite", {"email": INVITED, "group": "user"}
+    )
+
+    assert r.status_code == 400
+    assert email_sender.sent == []
+
+
+async def test_group_admin_cannot_invite_admin(session, admin_client, email_sender):
+    admin = await make_admin(session, superuser=False, group=UserGroupEnum.ADMIN)
+    await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
+
+    r = await run_batch_action(
+        admin_client, "invite", {"email": INVITED, "group": "admin"}
+    )
+
+    assert r.status_code == 400
+    assert await find_user(session, INVITED) is None
+    assert email_sender.sent == []
+
+
+async def test_resend_invite_sends_new_link(
+    session, admin_client, logged_in, email_sender
+):
+    user, first = await invite_user_by_admin(
+        session, logged_in, INVITED, UserGroupEnum.USER
+    )
+
+    r = await run_action(admin_client, user, "resend_invite")
+
+    assert r.status_code == 200
+    [email] = email_sender.sent
+    assert email.to == INVITED
+    assert "/accept-invite?token=" in email.body
+    # Старе посилання анульовано, нове з листа працює
+    with pytest.raises(InvalidEmailTokenError):
+        await accept_invite(session, first, PASSWORD)
+    await accept_invite(session, token_from_email(email), PASSWORD)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"is_verified": True}, id="accepted"),
+        pytest.param({"is_active": False}, id="deactivated"),
+    ],
+)
+async def test_resend_invite_rejected(
+    session, admin_client, logged_in, email_sender, values
+):
+    user, _ = await invite_user_by_admin(
+        session, logged_in, INVITED, UserGroupEnum.USER
+    )
+    await session.execute(
+        update(UserModel).where(UserModel.id == user.id).values(**values)
+    )
+    await session.commit()
+
+    r = await run_action(admin_client, user, "resend_invite")
+
+    assert r.status_code == 400
+    assert email_sender.sent == []

@@ -644,7 +644,9 @@ async def test_delete_expired_tokens(session):
 INVITED = "invited@example.com"
 
 
-async def test_invite_creates_user_without_password(session):
+async def test_invite_creates_user_without_password(session, monkeypatch):
+    # Нетипове значення, щоб захардкоджений строк не пройшов тест
+    monkeypatch.setattr(settings, "INVITE_TOKEN_EXPIRE_DAYS", 3)
     owner = await make_owner(session)
 
     user, token = await invite_user_by_admin(
@@ -661,7 +663,8 @@ async def test_invite_creates_user_without_password(session):
     assert row.user_id == user.id
     assert row.purpose == EmailTokenPurpose.INVITE
     assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
-    assert row.expires_at > datetime.now(UTC) + timedelta(days=6)
+    expected = datetime.now(UTC) + timedelta(days=3)
+    assert expected - timedelta(minutes=1) < row.expires_at <= expected
 
 
 async def test_invite_existing_email_rejected(session):
@@ -734,3 +737,13 @@ async def test_send_invite_email(monkeypatch):
     assert email.to == EMAIL
     assert "https://wood.example/accept-invite?token=abc123" in email.body
     assert "3 days" in email.body
+
+
+async def test_resend_invite_to_inactive_rejected(session):
+    owner = await make_owner(session)
+    user, _ = await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+    await deactivate_user_by_admin(session, owner, user)
+
+    with pytest.raises(InactiveUserError):
+        await resend_invite_by_admin(session, owner, user)
+    assert await count(session, EmailTokenModel) == 1

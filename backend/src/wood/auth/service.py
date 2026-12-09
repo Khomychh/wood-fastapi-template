@@ -608,10 +608,15 @@ async def invite_user_by_admin(
 async def resend_invite_by_admin(
     session: AsyncSession, admin: UserModel, user: UserModel
 ) -> str:
-    """Новий токен запрошення. Старі посилання перестають діяти"""
+    """Новий токен запрошення. Старі посилання перестають діяти
+
+    Деактивованому не надсилаємо: accept_invite його однаково не прийме
+    """
     _check_can_manage(admin, user)
     if not is_invite_pending(user):
         raise InviteNotPendingError
+    if not user.is_active:
+        raise InactiveUserError
 
     await _invalidate_email_tokens(session, user.id, EmailTokenPurpose.INVITE)
     token = await _create_invite_token(session, user.id)

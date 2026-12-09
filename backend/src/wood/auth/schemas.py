@@ -4,6 +4,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from wood.auth.mfa import normalize_code
 from wood.auth.passwords import validate_password_strength
+from wood.users.models import UserGroupEnum
 from wood.users.schemas import normalize_email
 
 
@@ -88,6 +89,21 @@ class ResetPasswordRequest(BaseModel):
     @classmethod
     def validate_password(cls, value: str) -> str:
         return validate_password_strength(value)
+
+
+class InviteRequest(BaseModel):
+    """Форма запрошення в адмінці"""
+
+    email: EmailStr
+    group: UserGroupEnum
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value: Any) -> Any:
+        """Clean and normalize email address before validation."""
+        if isinstance(value, str):
+            return normalize_email(value)
+        return value
 
 
 class AcceptInviteRequest(BaseModel):
