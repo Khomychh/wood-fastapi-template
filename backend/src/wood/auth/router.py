@@ -10,6 +10,8 @@ from wood.auth.dependencies import (
     NativeClient,
     OAuthProviderDep,
     RecentlyAuthenticatedUser,
+    delete_refresh_cookie,
+    deliver_tokens,
 )
 from wood.auth.exceptions import (
     EmailAlreadyVerifiedError,
@@ -67,7 +69,6 @@ from wood.auth.service import (
     verify_mfa_login,
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
-from wood.core.config import API_PREFIX, settings
 from wood.core.dependencies import EmailSenderDep, SessionDep, rate_limit
 from wood.core.errors import ApiError
 from wood.core.rate_limit import check_rate_limit
@@ -75,33 +76,6 @@ from wood.users.schemas import UserRead, normalize_email
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-REFRESH_COOKIE = "refresh_token"
-# Браузер надсилає cookie лише на /api/auth/..., а не з кожним запитом до API
-REFRESH_COOKIE_PATH = f"{API_PREFIX}{router.prefix}"
-
-
-def _with_refresh_cookie(response: Response, tokens: TokenPair) -> AccessToken:
-    """Refresh-токен кладе в httpOnly cookie (JavaScript його не прочитає), access віддає в тілі"""
-    response.set_cookie(
-        REFRESH_COOKIE,
-        tokens.refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-        path=REFRESH_COOKIE_PATH,
-        secure=True,
-        httponly=True,
-        samesite="strict",
-    )
-    return AccessToken(access_token=tokens.access_token)
-
-
-def _deliver_tokens(
-    response: Response, tokens: TokenPair, native: bool
-) -> TokenPair | AccessToken:
-    """Нативному застосунку — обидва токени в тілі, браузеру — refresh у cookie"""
-    if native:
-        return tokens
-    return _with_refresh_cookie(response, tokens)
 
 
 # noinspection PyTypeChecker
@@ -174,7 +148,7 @@ async def login(
     result = await login_or_challenge(session, user, "password")
     if isinstance(result, MfaChallenge):
         return result
-    return _deliver_tokens(response, result, native)
+    return deliver_tokens(response, result, native)
 
 
 # noinspection PyTypeChecker
@@ -214,7 +188,7 @@ async def refresh(
             code="user_inactive",
             detail="User is inactive",
         ) from e
-    return _deliver_tokens(response, tokens, native)
+    return deliver_tokens(response, tokens, native)
 
 
 # noinspection PyTypeChecker
@@ -274,7 +248,7 @@ async def oauth_login(
     result = await login_or_challenge(session, user, oauth_provider.name)
     if isinstance(result, MfaChallenge):
         return result
-    return _deliver_tokens(response, result, native)
+    return deliver_tokens(response, result, native)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -289,13 +263,7 @@ async def logout(
     await logout_session(
         session, data.refresh_token if data is not None else refresh_token
     )
-    response.delete_cookie(
-        REFRESH_COOKIE,
-        path=REFRESH_COOKIE_PATH,
-        secure=True,
-        httponly=True,
-        samesite="strict",
-    )
+    delete_refresh_cookie(response)
 
 
 @router.post(
@@ -509,7 +477,7 @@ async def verify_mfa(
             code="invalid_mfa_code",
             detail="Invalid code",
         ) from e
-    return _deliver_tokens(response, tokens, native)
+    return deliver_tokens(response, tokens, native)
 
 
 @router.post(

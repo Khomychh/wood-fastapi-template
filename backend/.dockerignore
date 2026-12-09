@@ -1,0 +1,12 @@
+# У контекст збірки йде лише потрібне для образу: без секретів, локальних середовищ і тестів
+.env
+.env.*
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/
+scripts/
+Dockerfile
+.dockerignore

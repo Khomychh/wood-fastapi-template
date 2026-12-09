@@ -1,6 +1,14 @@
 import pytest
+from limits.aio.storage import RedisStorage
+from limits.storage import storage_from_string
 
 from wood.core.rate_limit import RateLimitExceededError, check_rate_limit
+
+
+def test_redis_storage_supported():
+    """На проді лічильники в Redis: без limits[async-redis] застосунок не стартує"""
+    storage = storage_from_string("async+redis://localhost:6379")
+    assert isinstance(storage, RedisStorage)
 
 
 async def test_check_rate_limit():

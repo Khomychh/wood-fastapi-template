@@ -1,0 +1,32 @@
+# HTTPS вмикається сам: Caddy отримує й оновлює сертифікат Let's Encrypt для DOMAIN.
+# Домен має вказувати на цей сервер, порти 80 і 443 — відкриті
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# Браузер ходитиме лише через HTTPS навіть за посиланням http://
+		Strict-Transport-Security "max-age=31536000"
+		# Браузер не вгадує тип файлу всупереч Content-Type: завантажене як картинка
+		# не виконається як скрипт
+		X-Content-Type-Options "nosniff"
+		# Сайт не можна вбудувати в чужу сторінку (clickjacking). X-Frame-Options — для старих браузерів
+		Content-Security-Policy "frame-ancestors 'none'"
+		X-Frame-Options "DENY"
+		# Повна адреса сторінки (з ?token=... у посиланнях з листів) не йде іншим сайтам у Referer
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# API й адмінка — у застосунок. /docs і /health назовні не віддаються
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle /admin* {
+		reverse_proxy api:8000
+	}
+
+	# Тут буде фронтенд
+	handle {
+		respond "Not found" 404
+	}
+}

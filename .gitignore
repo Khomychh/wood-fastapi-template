@@ -38,6 +38,9 @@ htmlcov/
 *.db
 *.sqlite3
 
+# Бекапи БД на сервері (deploy/backup.sh)
+deploy/backups/
+
 # Logs
 *.log
 

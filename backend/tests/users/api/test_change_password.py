@@ -2,12 +2,14 @@ from sqlalchemy import update
 
 from tests.helpers import (
     EMAIL,
+    NATIVE,
     PASSWORD,
     assert_error,
     assert_unauthorized,
     bearer,
     login,
     refresh,
+    refresh_cookie,
     until_rate_limited,
 )
 from wood.users.models import UserModel
@@ -94,14 +96,22 @@ async def test_change_password_revokes_other_sessions(client, auth_headers):
 
 
 async def test_change_password_returns_working_tokens(client, registered, auth_headers):
-    tokens = (await change(client, auth_headers)).json()
+    """Браузер лишається залогіненим: старий refresh-токен відкликано, а новий — у cookie"""
+    r = await change(client, auth_headers)
+    assert "refresh_token" not in r.json()
 
-    r = await client.get("/users/me", headers=bearer(tokens["access_token"]))
-    assert r.status_code == 200
-    assert r.json()["id"] == registered["id"]
+    me = await client.get("/users/me", headers=bearer(r.json()["access_token"]))
+    assert me.json()["id"] == registered["id"]
 
-    r = await refresh(client, tokens["refresh_token"])
+    assert (await refresh(client, refresh_cookie(r))).status_code == 200
+
+
+async def test_native_client_gets_both_tokens_in_body(client, auth_headers):
+    r = await change(client, {**auth_headers, **NATIVE})
     assert r.status_code == 200
+    assert "set-cookie" not in r.headers
+
+    assert (await refresh(client, r.json()["refresh_token"])).status_code == 200
 
 
 async def test_change_password_can_keep_other_sessions(client, auth_headers):
