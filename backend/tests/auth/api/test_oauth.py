@@ -7,6 +7,7 @@ from tests.helpers import (
     NATIVE,
     assert_error,
     count,
+    make_admin,
     make_user,
     refresh_cookie,
     totp_code,
@@ -16,10 +17,11 @@ from wood.auth.dependencies import get_oauth_providers
 from wood.auth.models import OAuthAccountModel
 from wood.auth.oauth.base import OAuthError, OAuthUserInfo
 from wood.auth.oauth.google import GoogleProvider
+from wood.auth.service import invite_user_by_admin
 from wood.auth.tokens import TokenType, decode_token
 from wood.core.config import settings
 from wood.main import app
-from wood.users.models import UserModel
+from wood.users.models import UserGroupEnum, UserModel
 
 URL = "/auth/oauth/google"
 GOOD_CODE = "good_code"
@@ -208,3 +210,30 @@ async def test_registration_closed_existing_user_links(
     r = await oauth_login(client)
     assert r.status_code == 200
     assert await count(session, OAuthAccountModel) == 1
+
+
+async def test_invited_user_accepts_via_oauth_with_registration_closed(
+    client, session, fake_provider, monkeypatch
+):
+    # Запрошений натиснув «Увійти через Google» замість того, щоб задати пароль
+    invited_email = "invited@example.com"
+    owner = await make_admin(session)
+    invited, invite_token = await invite_user_by_admin(
+        session, owner, invited_email, UserGroupEnum.USER
+    )
+    fake_provider.info = OAuthUserInfo(
+        provider="google", sub=SUB, email=invited_email, email_verified=True
+    )
+    monkeypatch.setattr(settings, "REGISTRATION_OPEN", False)
+
+    r = await oauth_login(client)
+
+    assert r.status_code == 200
+    await session.refresh(invited)
+    assert invited.is_verified is True
+    # Запрошення прийняте, тож старе посилання вже не дає задати пароль
+    r = await client.post(
+        "/auth/accept-invite",
+        json={"token": invite_token, "password": "bright cedar lantern"},
+    )
+    assert_error(r, 400, "invalid_email_token")
