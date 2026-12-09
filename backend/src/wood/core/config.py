@@ -43,6 +43,8 @@ class Settings(BaseSettings):
 
     VERIFY_EMAIL_TOKEN_EXPIRE_HOURS: int = 24
     RESET_PASSWORD_TOKEN_EXPIRE_MINUTES: int = 30
+    # Запрошення можуть відкрити не одразу, тож живе довше за reset
+    INVITE_TOKEN_EXPIRE_DAYS: int = 7
 
     FRONTEND_URL: str = "http://localhost:3000"
     # Де зберігаються лічильники rate limits. Пам'ять процесу - лише для одного процесу.

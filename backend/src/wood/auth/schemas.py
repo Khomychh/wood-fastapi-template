@@ -90,6 +90,16 @@ class ResetPasswordRequest(BaseModel):
         return validate_password_strength(value)
 
 
+class AcceptInviteRequest(BaseModel):
+    token: str
+    password: str = Field(repr=False)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+
 class MfaStatus(BaseModel):
     enabled: bool
     recovery_codes_left: int

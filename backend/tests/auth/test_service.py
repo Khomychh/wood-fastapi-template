@@ -17,8 +17,11 @@ from tests.helpers import (
 from wood.auth.exceptions import (
     EmailNotVerifiedError,
     InactiveUserError,
+    InvalidEmailTokenError,
+    InviteNotPendingError,
     MfaNotEnabledError,
     PermissionDeniedError,
+    UserAlreadyExistsError,
 )
 from wood.auth.mfa import hash_recovery_code
 from wood.auth.models import (
@@ -33,6 +36,7 @@ from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.passwords import verify_password
 from wood.auth.schemas import UserCreate
 from wood.auth.service import (
+    accept_invite,
     activate_user_by_admin,
     can_manage_user,
     change_group_by_admin,
@@ -42,11 +46,14 @@ from wood.auth.service import (
     delete_expired_tokens,
     get_mfa_enabled,
     get_or_create_oauth_user,
+    invite_user_by_admin,
     issue_tokens,
     register_user,
+    resend_invite_by_admin,
     reset_mfa_by_admin,
     revoke_sessions_by_admin,
     rotate_refresh_token,
+    send_invite_email,
     send_mfa_reset_email,
     send_password_reset_email,
     send_verification_email,
@@ -351,7 +358,7 @@ async def test_verification_token_stored_as_hash(session):
 
     token = await create_verification_token(session, user)
 
-    row = await session.scalar(select(EmailTokenModel))
+    row = (await session.scalars(select(EmailTokenModel))).one()
     assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -589,7 +596,9 @@ async def test_only_owner_grants_admin_group(session):
 )
 async def test_admin_cannot_manage_owner(session, action):
     admin = await make_group_admin(session)
-    owner = await session.scalar(select(UserModel).where(UserModel.is_superuser))
+    owner = (
+        await session.scalars(select(UserModel).where(UserModel.is_superuser))
+    ).one()
     await enable_owner_mfa(session, owner)
 
     with pytest.raises(PermissionDeniedError):
@@ -630,3 +639,98 @@ async def test_delete_expired_tokens(session):
 
     assert [t.jti for t in await get_refresh_tokens(session)] == ["revoked"]
     assert await count(session, EmailTokenModel) == 1
+
+
+INVITED = "invited@example.com"
+
+
+async def test_invite_creates_user_without_password(session):
+    owner = await make_owner(session)
+
+    user, token = await invite_user_by_admin(
+        session, owner, " Invited@Example.COM", UserGroupEnum.MODERATOR
+    )
+
+    assert user.email == INVITED
+    assert user.hashed_password is None
+    assert user.is_verified is False
+    assert user.is_active is True
+    assert user.group.name == UserGroupEnum.MODERATOR
+
+    row = (await session.scalars(select(EmailTokenModel))).one()
+    assert row.user_id == user.id
+    assert row.purpose == EmailTokenPurpose.INVITE
+    assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
+    assert row.expires_at > datetime.now(UTC) + timedelta(days=6)
+
+
+async def test_invite_existing_email_rejected(session):
+    owner = await make_owner(session)
+    await make_user(session, email=INVITED)
+
+    with pytest.raises(UserAlreadyExistsError):
+        await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+    assert await count(session, EmailTokenModel) == 0
+
+
+async def test_only_owner_invites_to_admin_group(session):
+    admin = await make_group_admin(session)
+
+    with pytest.raises(PermissionDeniedError):
+        await invite_user_by_admin(session, admin, INVITED, UserGroupEnum.ADMIN)
+    assert (
+        await session.scalar(select(UserModel).where(UserModel.email == INVITED))
+        is None
+    )
+
+
+async def test_resend_invite_invalidates_old_link(session):
+    owner = await make_owner(session)
+    user, first = await invite_user_by_admin(
+        session, owner, INVITED, UserGroupEnum.USER
+    )
+
+    second = await resend_invite_by_admin(session, owner, user)
+
+    with pytest.raises(InvalidEmailTokenError):
+        await accept_invite(session, first, PASSWORD)
+    await accept_invite(session, second, PASSWORD)
+    assert user.is_verified is True
+
+
+async def test_resend_accepted_invite_rejected(session):
+    owner = await make_owner(session)
+    user, token = await invite_user_by_admin(
+        session, owner, INVITED, UserGroupEnum.USER
+    )
+    await accept_invite(session, token, PASSWORD)
+
+    with pytest.raises(InviteNotPendingError):
+        await resend_invite_by_admin(session, owner, user)
+
+
+async def test_admin_cannot_resend_invite_to_admin(session):
+    admin = await make_group_admin(session)
+    owner = (
+        await session.scalars(select(UserModel).where(UserModel.is_superuser))
+    ).one()
+    invited_admin, _ = await invite_user_by_admin(
+        session, owner, INVITED, UserGroupEnum.ADMIN
+    )
+
+    with pytest.raises(PermissionDeniedError):
+        await resend_invite_by_admin(session, admin, invited_admin)
+
+
+async def test_send_invite_email(monkeypatch):
+    # Нетипові значення, щоб захардкоджений текст не пройшов тест
+    monkeypatch.setattr(settings, "FRONTEND_URL", "https://wood.example")
+    monkeypatch.setattr(settings, "INVITE_TOKEN_EXPIRE_DAYS", 3)
+    sender = FakeEmailSender()
+
+    await send_invite_email(sender, EMAIL, "abc123")
+
+    [email] = sender.sent
+    assert email.to == EMAIL
+    assert "https://wood.example/accept-invite?token=abc123" in email.body
+    assert "3 days" in email.body

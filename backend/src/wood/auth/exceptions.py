@@ -48,3 +48,7 @@ class MfaRequiredError(Exception):
 
 class RegistrationClosedError(Exception):
     """Самостійна реєстрація вимкнена (REGISTRATION_OPEN=false)"""
+
+
+class InviteNotPendingError(Exception):
+    """Запрошення вже прийняте: у користувача є пароль або підтверджений email"""

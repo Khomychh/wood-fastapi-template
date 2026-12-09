@@ -16,6 +16,7 @@ from wood.auth.exceptions import (
     InvalidCredentialsError,
     InvalidEmailTokenError,
     InvalidMfaCodeError,
+    InviteNotPendingError,
     MfaNotEnabledError,
     MfaRequiredError,
     MfaSetupRequiredError,
@@ -549,15 +550,7 @@ async def reset_password(session: AsyncSession, token: str, new_password: str) -
     user.is_verified = True
     await _revoke_all_refresh_tokens(session, user_id)
     # Інші попередні посилання більше не працюють
-    await session.execute(
-        update(EmailTokenModel)
-        .where(
-            EmailTokenModel.user_id == user_id,
-            EmailTokenModel.purpose == EmailTokenPurpose.RESET_PASSWORD,
-            EmailTokenModel.used_at.is_(None),
-        )
-        .values(used_at=datetime.now(UTC))
-    )
+    await _invalidate_email_tokens(session, user_id, EmailTokenPurpose.RESET_PASSWORD)
     await session.commit()
     logger.info("Password reset", extra={"user_id": user_id})
 
@@ -569,6 +562,92 @@ async def send_password_reset_email(sender: EmailSender, to: str, token: str) ->
         minutes=settings.RESET_PASSWORD_TOKEN_EXPIRE_MINUTES,
     )
     await sender.send(to, "Reset password", body)
+
+
+def is_invite_pending(user: UserModel) -> bool:
+    """Запрошений ще не прийняв запрошення: пароля немає, email не підтверджено.
+
+    Прийняти можна паролем (accept-invite, reset) або входом через OAuth —
+    кожен із них підтверджує email
+    """
+    return user.hashed_password is None and not user.is_verified
+
+
+async def invite_user_by_admin(
+    session: AsyncSession, admin: UserModel, email: str, group: UserGroupEnum
+) -> tuple[UserModel, str]:
+    """Створює акаунт без пароля й токен запрошення. Повертає користувача і сам токен
+
+    Не залежить від REGISTRATION_OPEN: запрошує адмін, а не відвідувач.
+    Групу admin, як і в change_group_by_admin, дає лише власник системи
+    """
+    if group == UserGroupEnum.ADMIN and not admin.is_superuser:
+        raise PermissionDeniedError
+
+    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
+    user_group = (await session.scalars(stmt)).one()
+    user = UserModel(
+        email=normalize_email(email), hashed_password=None, group=user_group
+    )
+    session.add(user)
+    try:
+        # flush, а не commit: потрібен user.id для токена, а комітить _create_email_token
+        await session.flush()
+    except IntegrityError as e:
+        await session.rollback()
+        raise UserAlreadyExistsError(email) from e
+
+    token = await _create_invite_token(session, user.id)
+    logger.warning(
+        "User invited by admin",
+        extra={"user_id": user.id, "admin_id": admin.id, "group": group},
+    )
+    return user, token
+
+
+async def resend_invite_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> str:
+    """Новий токен запрошення. Старі посилання перестають діяти"""
+    _check_can_manage(admin, user)
+    if not is_invite_pending(user):
+        raise InviteNotPendingError
+
+    await _invalidate_email_tokens(session, user.id, EmailTokenPurpose.INVITE)
+    token = await _create_invite_token(session, user.id)
+    logger.warning(
+        "Invite resent by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+    return token
+
+
+async def accept_invite(session: AsyncSession, token: str, password: str) -> None:
+    """Ставить пароль і підтверджує email: посилання прийшло на пошту
+
+    Автоматичного входу немає, як і після reset
+    """
+    user_id = await _consume_email_token(session, token, EmailTokenPurpose.INVITE)
+    user = await session.get_one(UserModel, user_id)
+    # Прийняте іншим шляхом (OAuth, reset) чи скасоване деактивацією запрошення
+    # не дає задати пароль за старим посиланням
+    if not is_invite_pending(user) or not user.is_active:
+        raise InvalidEmailTokenError
+
+    user.hashed_password = await asyncio.to_thread(hash_password, password)
+    user.is_verified = True
+    await _invalidate_email_tokens(session, user_id, EmailTokenPurpose.INVITE)
+    await session.commit()
+    logger.info("Invite accepted", extra={"user_id": user_id})
+
+
+async def send_invite_email(sender: EmailSender, to: str, token: str) -> None:
+    body = render_email(
+        "invite",
+        app_name=settings.APP_NAME,
+        link=f"{settings.FRONTEND_URL}/accept-invite?token={token}",
+        days=settings.INVITE_TOKEN_EXPIRE_DAYS,
+    )
+    await sender.send(to, f"Invitation to {settings.APP_NAME}", body)
 
 
 async def get_mfa_enabled(session: AsyncSession, user_id: int) -> bool:
@@ -800,6 +879,28 @@ async def _create_email_token(
     )
     await session.commit()
     return token
+
+
+async def _create_invite_token(session: AsyncSession, user_id: int) -> str:
+    lifetime = timedelta(days=settings.INVITE_TOKEN_EXPIRE_DAYS)
+    return await _create_email_token(
+        session, user_id, EmailTokenPurpose.INVITE, lifetime
+    )
+
+
+async def _invalidate_email_tokens(
+    session: AsyncSession, user_id: int, purpose: EmailTokenPurpose
+) -> None:
+    """Позначає невикористані токени користувача з цим purpose як використані. Не комітить"""
+    await session.execute(
+        update(EmailTokenModel)
+        .where(
+            EmailTokenModel.user_id == user_id,
+            EmailTokenModel.purpose == purpose,
+            EmailTokenModel.used_at.is_(None),
+        )
+        .values(used_at=datetime.now(UTC))
+    )
 
 
 async def _consume_email_token(
