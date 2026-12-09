@@ -44,3 +44,7 @@ class PermissionDeniedError(Exception):
 
 class MfaRequiredError(Exception):
     """Персоналу без увімкненої MFA доступ закрито (STAFF_REQUIRE_MFA)"""
+
+
+class RegistrationClosedError(Exception):
+    """Самостійна реєстрація вимкнена (REGISTRATION_OPEN=false)"""

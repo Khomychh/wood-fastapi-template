@@ -1,8 +1,9 @@
 import pytest
 from sqlalchemy import select
 
-from tests.helpers import assert_error, token_from_email, until_rate_limited
+from tests.helpers import assert_error, count, token_from_email, until_rate_limited
 from wood.auth.passwords import verify_password
+from wood.core.config import settings
 from wood.users.models import UserModel
 
 URL = "/auth/register"
@@ -94,3 +95,12 @@ async def test_register_rate_limited(client):
     await until_rate_limited(
         lambda i: client.post(URL, json={**VALID, "email": f"user{i}@example.com"})
     )
+
+
+async def test_register_closed(client, session, email_sender, monkeypatch):
+    monkeypatch.setattr(settings, "REGISTRATION_OPEN", False)
+
+    r = await client.post(URL, json=VALID)
+    assert_error(r, 403, "registration_closed")
+    assert await count(session, UserModel) == 0
+    assert email_sender.sent == []

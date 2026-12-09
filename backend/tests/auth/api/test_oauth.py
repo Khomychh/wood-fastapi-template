@@ -7,6 +7,7 @@ from tests.helpers import (
     NATIVE,
     assert_error,
     count,
+    make_user,
     refresh_cookie,
     totp_code,
     until_rate_limited,
@@ -185,3 +186,25 @@ async def test_native_client_gets_both_tokens_in_body(client, fake_provider):
     assert r.status_code == 200
     assert "refresh_token" in r.json()
     assert "set-cookie" not in r.headers
+
+
+async def test_registration_closed_new_user(
+    client, session, fake_provider, monkeypatch
+):
+    monkeypatch.setattr(settings, "REGISTRATION_OPEN", False)
+
+    r = await oauth_login(client)
+    assert_error(r, 403, "registration_closed")
+    assert await count(session, UserModel) == 0
+    assert await count(session, OAuthAccountModel) == 0
+
+
+async def test_registration_closed_existing_user_links(
+    client, session, fake_provider, monkeypatch
+):
+    monkeypatch.setattr(settings, "REGISTRATION_OPEN", False)
+    await make_user(session, is_verified=True)
+
+    r = await oauth_login(client)
+    assert r.status_code == 200
+    assert await count(session, OAuthAccountModel) == 1

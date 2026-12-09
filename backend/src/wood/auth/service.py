@@ -21,6 +21,7 @@ from wood.auth.exceptions import (
     MfaSetupRequiredError,
     PasswordNotSetError,
     PermissionDeniedError,
+    RegistrationClosedError,
     UserAlreadyExistsError,
 )
 from wood.auth.mfa import (
@@ -67,6 +68,9 @@ logger = logging.getLogger(__name__)
 
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
+    if not settings.REGISTRATION_OPEN:
+        raise RegistrationClosedError
+
     user = await _create_user(session, data, UserGroupEnum.USER)
     logger.info("User registered", extra={"user_id": user.id})
     return user
@@ -333,6 +337,10 @@ async def get_or_create_oauth_user(
 
         if user is None:
             # Якщо не існує, то створюємо нового користувача
+            if not settings.REGISTRATION_OPEN:
+                _log_login_failed(info.provider, "registration_closed")
+                raise RegistrationClosedError
+
             stmt = select(UserGroupModel).where(
                 UserGroupModel.name == UserGroupEnum.USER
             )

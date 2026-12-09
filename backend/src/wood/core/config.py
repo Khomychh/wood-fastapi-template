@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # Скільки часу після пароля є на введення коду MFA
     MFA_TOKEN_EXPIRE_MINUTES: int = 5
     STAFF_REQUIRE_MFA: bool = True
+    # False: самостійна реєстрація (пароль чи новий OAuth-акаунт) закрита.
+    # Хто вже має акаунт, входить як раніше
+    REGISTRATION_OPEN: bool = True
 
     ADMIN_ENABLED: bool = True
     # Сесія адмінки: без дій закінчується за IDLE, у будь-якому разі — за MAX
