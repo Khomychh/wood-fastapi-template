@@ -12,16 +12,25 @@ x-backend-env: &backend-env
   FRONTEND_URL: https://${DOMAIN:?}
   LOG_JSON: "true"
 
+# Логи контейнерів Docker за замовчуванням ростуть без меж і з часом заповнили б диск
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-backend: &backend
   build: ../backend
   image: wood-backend
   env_file: .env
   environment: *backend-env
+  logging: *logging
 
 services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"
@@ -65,6 +74,7 @@ services:
   db:
     image: postgres:17
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: wood
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
@@ -80,6 +90,7 @@ services:
   redis:
     image: redis:8-alpine
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
