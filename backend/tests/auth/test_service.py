@@ -23,6 +23,7 @@ from wood.auth.exceptions import (
 from wood.auth.mfa import hash_recovery_code
 from wood.auth.models import (
     EmailTokenModel,
+    EmailTokenPurpose,
     MfaModel,
     MfaRecoveryCodeModel,
     OAuthAccountModel,
@@ -38,6 +39,7 @@ from wood.auth.service import (
     create_superuser,
     create_verification_token,
     deactivate_user_by_admin,
+    delete_expired_tokens,
     get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
@@ -594,3 +596,37 @@ async def test_admin_cannot_manage_owner(session, action):
         await action(session, admin, owner)
     assert owner.is_active is True
     assert await get_mfa_enabled(session, owner.id)
+
+
+async def test_delete_expired_tokens(session):
+    user = await make_user(session)
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    future = datetime.now(UTC) + timedelta(days=1)
+    session.add_all(
+        [
+            RefreshTokenModel(
+                jti="expired", user_id=user.id, expires_at=past, session_started_at=past
+            ),
+            # Відкликаний, але ще не прострочений: потрібен для виявлення повторного використання
+            RefreshTokenModel(
+                jti="revoked",
+                user_id=user.id,
+                expires_at=future,
+                session_started_at=past,
+                revoked_at=past,
+            ),
+            EmailTokenModel(
+                token_hash="expired",
+                purpose=EmailTokenPurpose.VERIFY_EMAIL,
+                user_id=user.id,
+                expires_at=past,
+            ),
+        ]
+    )
+    await session.commit()
+    await create_verification_token(session, user)
+
+    assert await delete_expired_tokens(session) == (1, 1)
+
+    assert [t.jti for t in await get_refresh_tokens(session)] == ["revoked"]
+    assert await count(session, EmailTokenModel) == 1
