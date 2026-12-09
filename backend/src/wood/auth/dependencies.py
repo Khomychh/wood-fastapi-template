@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, Header, status
+from fastapi import Depends, Header, Response, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
+from wood.auth.schemas import AccessToken, TokenPair
 from wood.auth.service import get_mfa_enabled
 from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
 from wood.core.config import API_PREFIX, settings
@@ -149,6 +150,43 @@ def is_native_client(x_client: Annotated[str | None, Header()] = None) -> bool:
 
 
 NativeClient = Annotated[bool, Depends(is_native_client)]
+
+REFRESH_COOKIE = "refresh_token"
+# Браузер надсилає cookie лише на /api/auth/..., а не з кожним запитом до API
+REFRESH_COOKIE_PATH = f"{API_PREFIX}/auth"
+
+
+def deliver_tokens(
+    response: Response, tokens: TokenPair, native: bool
+) -> TokenPair | AccessToken:
+    """Віддає щойно видані токени клієнту. Так роблять усі endpoint'и, що видають токени.
+
+    Нативному застосунку — обидва в тілі. Браузеру — access у тілі, а refresh
+    у httpOnly cookie, яку JavaScript не прочитає
+    """
+    if native:
+        return tokens
+    response.set_cookie(
+        REFRESH_COOKIE,
+        tokens.refresh_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        path=REFRESH_COOKIE_PATH,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+    return AccessToken(access_token=tokens.access_token)
+
+
+def delete_refresh_cookie(response: Response) -> None:
+    # Шлях і прапорці — як при встановленні, інакше браузер вважатиме це іншою cookie
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=REFRESH_COOKIE_PATH,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
 
 
 def _credentials_exception() -> ApiError:

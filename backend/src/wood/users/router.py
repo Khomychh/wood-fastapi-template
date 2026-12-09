@@ -1,8 +1,13 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 
-from wood.auth.dependencies import CURRENT_USER_RESPONSES, CurrentUser
+from wood.auth.dependencies import (
+    CURRENT_USER_RESPONSES,
+    CurrentUser,
+    NativeClient,
+    deliver_tokens,
+)
 from wood.auth.exceptions import InvalidCredentialsError, PasswordNotSetError
-from wood.auth.schemas import PasswordChangeRequest, TokenPair
+from wood.auth.schemas import AccessToken, PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
 from wood.core.dependencies import SessionDep, rate_limit
 from wood.core.errors import ApiError
@@ -19,7 +24,7 @@ async def read_me(user: CurrentUser):
 # noinspection PyTypeChecker
 @router.post(
     "/me/password",
-    response_model=TokenPair,
+    response_model=TokenPair | AccessToken,
     # Захист від перебору поточного пароля з украденим access-токеном
     dependencies=[Depends(rate_limit("5/minute"))],
     responses={
@@ -30,10 +35,14 @@ async def read_me(user: CurrentUser):
     },
 )
 async def update_password(
-    session: SessionDep, user: CurrentUser, data: PasswordChangeRequest
-) -> TokenPair:
+    session: SessionDep,
+    user: CurrentUser,
+    data: PasswordChangeRequest,
+    response: Response,
+    native: NativeClient,
+) -> TokenPair | AccessToken:
     try:
-        return await change_password(
+        tokens = await change_password(
             session,
             user,
             data.current_password,
@@ -52,3 +61,5 @@ async def update_password(
             code="password_not_set",
             detail="Password not set, use password reset to set one",
         ) from e
+    # Поточний refresh-токен щойно відкликано разом з іншими, тож браузеру треба нова cookie
+    return deliver_tokens(response, tokens, native)

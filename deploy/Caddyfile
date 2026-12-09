@@ -6,6 +6,14 @@
 	header {
 		# Браузер ходитиме лише через HTTPS навіть за посиланням http://
 		Strict-Transport-Security "max-age=31536000"
+		# Браузер не вгадує тип файлу всупереч Content-Type: завантажене як картинка
+		# не виконається як скрипт
+		X-Content-Type-Options "nosniff"
+		# Сайт не можна вбудувати в чужу сторінку (clickjacking). X-Frame-Options — для старих браузерів
+		Content-Security-Policy "frame-ancestors 'none'"
+		X-Frame-Options "DENY"
+		# Повна адреса сторінки (з ?token=... у посиланнях з листів) не йде іншим сайтам у Referer
+		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
 	}
 
