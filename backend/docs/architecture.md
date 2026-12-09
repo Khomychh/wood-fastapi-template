@@ -1,6 +1,8 @@
 # Архітектура wood
 
 ## Запуск
+Бекенд лежить у `backend/` монорепозиторію, команди нижче — з цієї папки; `docker compose`
+працює з будь-якої папки проєкту (файл у корені, спільний для всіх частин).
 `cp .env.example .env` і згенерувати `SECRET_KEY` та `MFA_ENCRYPTION_KEY` (команди в
 `.env.example`; без них застосунок не стартує), `uv sync`, `docker compose up -d`: Postgres
 (localhost:5432, wood/wood/wood) і Mailpit (усі листи — на http://localhost:8025).

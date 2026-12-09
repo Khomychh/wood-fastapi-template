@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wood.admin.app import create_admin
@@ -23,9 +24,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+def generate_operation_id(route: APIRoute) -> str:
+    """operationId = "<тег>-<назва функції>": з нього генератор робить імена в клієнті фронтенду."""
+    if route.tags:
+        return f"{route.tags[0]}-{route.name}"
+    return route.name
+
+
 app = FastAPI(
     title="Wood API",
     lifespan=lifespan,
+    generate_unique_id_function=generate_operation_id,
 )
 # noinspection PyTypeChecker
 app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)
