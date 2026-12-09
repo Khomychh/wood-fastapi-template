@@ -5,9 +5,17 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select
 
-from tests.helpers import EMAIL, PASSWORD, assert_error, until_rate_limited
+from tests.helpers import (
+    EMAIL,
+    NATIVE,
+    PASSWORD,
+    assert_error,
+    refresh_cookie,
+    until_rate_limited,
+)
 from wood.auth.passwords import verify_password
 from wood.auth.tokens import TokenType, decode_token
+from wood.core.config import settings
 from wood.users.models import UserModel
 
 URL = "/auth/login"
@@ -27,7 +35,7 @@ async def test_login_success(client, registered):
     body = r.json()
     assert body["token_type"] == "bearer"
     access_claims = decode_token(body["access_token"], TokenType.ACCESS)
-    refresh_claims = decode_token(body["refresh_token"], TokenType.REFRESH)
+    refresh_claims = decode_token(refresh_cookie(r), TokenType.REFRESH)
     assert access_claims.user_id == refresh_claims.user_id == registered["id"]
 
 
@@ -156,3 +164,31 @@ async def test_login_rate_limited_by_email(client):
 
 
 # Не буду робити тести від timing attack, бо вони не стабільні, і залежать від машини
+
+
+async def test_refresh_token_only_in_protected_cookie(client, registered):
+    r = await login_response(client)
+
+    assert "refresh_token" not in r.json()
+    cookie = r.headers["set-cookie"].lower()
+    assert cookie.startswith("refresh_token=")
+    assert "httponly" in cookie
+    assert "secure" in cookie
+    assert "samesite=strict" in cookie
+    assert "path=/api/auth" in cookie
+    # Без max-age cookie зникне після закриття браузера, і доведеться входити знову
+    assert f"max-age={settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60}" in cookie
+
+
+async def test_native_client_gets_both_tokens_in_body(client, registered):
+    r = await client.post(
+        URL, data={"username": EMAIL, "password": PASSWORD}, headers=NATIVE
+    )
+    assert r.status_code == 200
+
+    body = r.json()
+    assert (
+        decode_token(body["refresh_token"], TokenType.REFRESH).user_id
+        == registered["id"]
+    )
+    assert "set-cookie" not in r.headers

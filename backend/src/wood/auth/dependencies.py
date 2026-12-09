@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, status
+from fastapi import Depends, Header, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +12,7 @@ from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
 from wood.auth.service import get_mfa_enabled
 from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
-from wood.core.config import settings
+from wood.core.config import API_PREFIX, settings
 from wood.core.dependencies import SessionDep
 from wood.core.errors import ApiError
 from wood.users.models import UserGroupEnum, UserModel
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Dependency. дістає токен із заголовка Authorization: Bearer і віддає його рядком
 # не перевіряє його
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{API_PREFIX}/auth/login")
 
 # Скільки часу після входу дозволені чутливі дії
 RECENT_LOGIN_MAX_AGE = timedelta(minutes=10)
@@ -141,6 +141,14 @@ def get_oauth_provider(
 
 
 OAuthProviderDep = Annotated[OAuthProvider, Depends(get_oauth_provider)]
+
+
+def is_native_client(x_client: Annotated[str | None, Header()] = None) -> bool:
+    """Нативний застосунок (не браузер) просить токени в тілі заголовком X-Client: native"""
+    return x_client == "native"
+
+
+NativeClient = Annotated[bool, Depends(is_native_client)]
 
 
 def _credentials_exception() -> ApiError:

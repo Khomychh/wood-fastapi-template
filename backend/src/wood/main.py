@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from wood.admin.app import create_admin
 from wood.auth.router import router as auth_router
-from wood.core.config import settings
+from wood.core.config import API_PREFIX, settings
 from wood.core.db import SessionLocal
 from wood.core.email import get_email_sender
 from wood.core.errors import http_exception_handler, validation_exception_handler
@@ -43,11 +43,12 @@ app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 # noinspection PyTypeChecker
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
-# Фронтенд на іншому домені. Токени йдуть у заголовку, не в cookie, тож credentials не потрібні
+# Фронтенд на іншому домені. credentials — щоб браузер надсилав і приймав cookie з refresh-токеном
 # noinspection PyTypeChecker
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.FRONTEND_URL],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After"],  # Щоб фронтенд бачив, скільки чекати після 429
@@ -61,8 +62,10 @@ async def no_store_by_default(request: Request, call_next) -> Response:
     return response
 
 
-app.include_router(auth_router)
-app.include_router(users_router)
+api_router = APIRouter(prefix=API_PREFIX)
+api_router.include_router(auth_router)
+api_router.include_router(users_router)
+app.include_router(api_router)
 
 
 if settings.ADMIN_ENABLED:
