@@ -3,6 +3,7 @@ import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -16,8 +17,10 @@ from wood.auth.exceptions import (
     InvalidEmailTokenError,
     InvalidMfaCodeError,
     MfaNotEnabledError,
+    MfaRequiredError,
     MfaSetupRequiredError,
     PasswordNotSetError,
+    PermissionDeniedError,
     UserAlreadyExistsError,
 )
 from wood.auth.mfa import (
@@ -26,6 +29,7 @@ from wood.auth.mfa import (
     generate_recovery_codes,
     generate_secret,
     hash_recovery_code,
+    normalize_code,
     provisioning_uri,
     verify_totp,
 )
@@ -55,6 +59,7 @@ from wood.auth.tokens import (
 )
 from wood.core.config import settings
 from wood.core.email import EmailSender, render_email
+from wood.core.rate_limit import check_rate_limit
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
@@ -62,24 +67,20 @@ logger = logging.getLogger(__name__)
 
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
-    hashed = await asyncio.to_thread(hash_password, data.password)
-    stmt = select(UserGroupModel).where(UserGroupModel.name == UserGroupEnum.USER)
-    user_group = (await session.scalars(stmt)).one()
-
-    user = UserModel(
-        email=data.email,
-        hashed_password=hashed,
-        group=user_group,
-    )  # is_active, is_verified мають значення за замовчуванням, тому не передаємо
-
-    session.add(user)
-    try:
-        await session.commit()
-    except IntegrityError as e:
-        await session.rollback()
-        raise UserAlreadyExistsError(data.email) from e
-
+    user = await _create_user(session, data, UserGroupEnum.USER)
     logger.info("User registered", extra={"user_id": user.id})
+    return user
+
+
+async def create_superuser(session: AsyncSession, data: UserCreate) -> UserModel:
+    """Власник системи. Викликається лише з CLI, через API суперкористувача не створити
+
+    Email підтверджено одразу: його вводить той, хто має доступ до сервера
+    """
+    user = await _create_user(
+        session, data, UserGroupEnum.ADMIN, is_superuser=True, is_verified=True
+    )
+    logger.info("Superuser created", extra={"user_id": user.id})
     return user
 
 
@@ -172,24 +173,133 @@ async def verify_mfa_login(session: AsyncSession, user_id: int, code: str) -> To
     if mfa is None or mfa.secret_encrypted is None:
         raise InvalidTokenError("MFA is not enabled")
 
-    step = verify_totp(decrypt_secret(mfa.secret_encrypted), code, mfa.last_used_step)
-    if step is not None:
-        mfa.last_used_step = step
-    else:
-        recovery = await session.scalar(
-            select(MfaRecoveryCodeModel).where(
-                MfaRecoveryCodeModel.user_id == user_id,
-                MfaRecoveryCodeModel.code_hash == hash_recovery_code(code),
-                MfaRecoveryCodeModel.used_at.is_(None),
-            )
-        )
-        if recovery is None:
-            _log_login_failed("mfa", "wrong_code", user_id=user_id)
-            raise InvalidMfaCodeError
-        recovery.used_at = datetime.now(UTC)
-        logger.warning("MFA recovery code used", extra={"user_id": user_id})
-
+    await _verify_mfa_code(session, mfa, code)
     return await _complete_login(session, user, "mfa")
+
+
+def has_admin_access(user: UserModel) -> bool:
+    return user.is_superuser or user.group.name == UserGroupEnum.ADMIN
+
+
+async def login_admin(
+    session: AsyncSession, email: str, password: str, code: str
+) -> UserModel:
+    """Вхід в адмінку одним кроком: пароль, права й код MFA
+
+    Токенів не видає: сесію адмінки веде cookie самої адмінки
+    """
+    user = await authenticate(session, email, password)
+    if not has_admin_access(user):
+        _log_login_failed("admin", "not_admin", user_id=user.id)
+        raise PermissionDeniedError
+
+    mfa = await _get_mfa(session, user.id)
+    if mfa is not None and mfa.secret_encrypted is not None:
+        await check_mfa_rate_limit(user.id)
+        await _verify_mfa_code(session, mfa, normalize_code(code))
+    elif settings.STAFF_REQUIRE_MFA:
+        _log_login_failed("admin", "mfa_not_enabled", user_id=user.id)
+        raise MfaRequiredError
+
+    user.last_login_at = datetime.now(UTC)
+    await session.commit()
+    _log_login_successful("admin", user_id=user.id)
+
+    return user
+
+
+async def get_admin_user(session: AsyncSession, user_id: int) -> UserModel | None:
+    """Перевірка сесії адмінки на кожен запит: акаунт активний, права й MFA досі є"""
+    user = await session.get(UserModel, user_id)
+    if user is None or not user.is_active or not has_admin_access(user):
+        return None
+    if settings.STAFF_REQUIRE_MFA and not await get_mfa_enabled(session, user.id):
+        return None
+    return user
+
+
+def can_manage_user(admin: UserModel, user: UserModel) -> bool:
+    """Чи може адмін змінювати цього користувача в адмінці.
+
+    Власника системи — ні: ним керує лише CLI. Інших адмінів — лише власник.
+    Звідси ж випливає, що себе змінити не можна
+    """
+    if user.is_superuser:
+        return False
+    return admin.is_superuser or not has_admin_access(user)
+
+
+async def deactivate_user_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    """Блокує акаунт і закриває його сесії"""
+    _check_can_manage(admin, user)
+    user.is_active = False
+    await _revoke_all_refresh_tokens(session, user.id)
+    await session.commit()
+    logger.warning(
+        "User deactivated by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def activate_user_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    _check_can_manage(admin, user)
+    user.is_active = True
+    await session.commit()
+    logger.warning(
+        "User activated by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def revoke_sessions_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel
+) -> None:
+    _check_can_manage(admin, user)
+    await _revoke_all_refresh_tokens(session, user.id)
+    await session.commit()
+    logger.warning(
+        "Sessions revoked by admin", extra={"user_id": user.id, "admin_id": admin.id}
+    )
+
+
+async def change_group_by_admin(
+    session: AsyncSession, admin: UserModel, user: UserModel, group: UserGroupEnum
+) -> None:
+    """Групу admin призначає лише власник системи: це доступ до адмінки"""
+    _check_can_manage(admin, user)
+    if group == UserGroupEnum.ADMIN and not admin.is_superuser:
+        raise PermissionDeniedError
+
+    old_group = user.group.name
+    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
+    user.group = (await session.scalars(stmt)).one()
+    await session.commit()
+    logger.warning(
+        "Group changed by admin",
+        extra={
+            "user_id": user.id,
+            "admin_id": admin.id,
+            "old_group": old_group,
+            "new_group": group,
+        },
+    )
+
+
+async def get_linked_providers(session: AsyncSession, user_id: int) -> list[str]:
+    stmt = select(OAuthAccountModel.provider).where(
+        OAuthAccountModel.user_id == user_id
+    )
+    return list(await session.scalars(stmt))
+
+
+async def check_mfa_rate_limit(user_id: int) -> None:
+    """Перебір 6-значного коду: хвилинний ліміт зупиняє швидкий перебір, добовий — повільний
+    (NIST SP 800-63B: не більше 100 невдалих спроб поспіль)
+    """
+    await check_rate_limit("5/minute", "mfa_code", str(user_id))
+    await check_rate_limit("30/day", "mfa_code", str(user_id))
 
 
 async def get_or_create_oauth_user(
@@ -499,17 +609,18 @@ async def disable_mfa(session: AsyncSession, user: UserModel) -> None:
 
 
 async def reset_mfa_by_admin(
-    session: AsyncSession, user: UserModel, admin_id: int
+    session: AsyncSession, admin: UserModel, user: UserModel
 ) -> None:
     """Скидає MFA користувачу, який втратив і телефон, і коди відновлення.
 
     Викликає адмін, коли переконався, що звертається власник акаунта
     """
+    _check_can_manage(admin, user)
     await _remove_mfa(session, user.id)
     await _revoke_all_refresh_tokens(session, user.id)
     await session.commit()
     logger.warning(
-        "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin_id}
+        "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin.id}
     )
 
 
@@ -566,6 +677,35 @@ def _log_login_failed(method: str, reason: str, user_id: int | None = None) -> N
     logger.warning(
         "Login failed", extra={"method": method, "reason": reason, "user_id": user_id}
     )
+
+
+async def _create_user(
+    session: AsyncSession,
+    data: UserCreate,
+    group: UserGroupEnum,
+    *,
+    is_superuser: bool = False,
+    is_verified: bool = False,
+) -> UserModel:
+    hashed = await asyncio.to_thread(hash_password, data.password)
+    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
+    user_group = (await session.scalars(stmt)).one()
+
+    user = UserModel(
+        email=data.email,
+        hashed_password=hashed,
+        group=user_group,
+        is_superuser=is_superuser,
+        is_verified=is_verified,
+    )
+    session.add(user)
+    try:
+        await session.commit()
+    except IntegrityError as e:
+        await session.rollback()
+        raise UserAlreadyExistsError(data.email) from e
+
+    return user
 
 
 async def _revoke_all_refresh_tokens(session: AsyncSession, user_id: int) -> None:
@@ -667,3 +807,34 @@ async def _remove_mfa(session: AsyncSession, user_id: int) -> None:
     await session.execute(
         delete(MfaRecoveryCodeModel).where(MfaRecoveryCodeModel.user_id == user_id)
     )
+
+
+async def _verify_mfa_code(session: AsyncSession, mfa: MfaModel, code: str) -> None:
+    """Код із застосунку або невикористаний код відновлення. Без commit
+
+    Викликається лише для увімкненої MFA, тож секрет є
+    """
+    user_id = mfa.user_id
+    secret = decrypt_secret(cast(str, mfa.secret_encrypted))
+    step = verify_totp(secret, code, mfa.last_used_step)
+    if step is not None:
+        mfa.last_used_step = step
+        return
+
+    recovery = await session.scalar(
+        select(MfaRecoveryCodeModel).where(
+            MfaRecoveryCodeModel.user_id == user_id,
+            MfaRecoveryCodeModel.code_hash == hash_recovery_code(code),
+            MfaRecoveryCodeModel.used_at.is_(None),
+        )
+    )
+    if recovery is None:
+        _log_login_failed("mfa", "wrong_code", user_id=user_id)
+        raise InvalidMfaCodeError
+    recovery.used_at = datetime.now(UTC)
+    logger.warning("MFA recovery code used", extra={"user_id": user_id})
+
+
+def _check_can_manage(admin: UserModel, user: UserModel) -> None:
+    if not can_manage_user(admin, user):
+        raise PermissionDeniedError

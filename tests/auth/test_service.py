@@ -1,11 +1,13 @@
 import hashlib
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 from sqlalchemy import select, update
 
 from tests.helpers import (
     EMAIL,
+    PASSWORD,
     FakeEmailSender,
     count,
     encode_token,
@@ -16,6 +18,7 @@ from wood.auth.exceptions import (
     EmailNotVerifiedError,
     InactiveUserError,
     MfaNotEnabledError,
+    PermissionDeniedError,
 )
 from wood.auth.mfa import hash_recovery_code
 from wood.auth.models import (
@@ -26,12 +29,21 @@ from wood.auth.models import (
     RefreshTokenModel,
 )
 from wood.auth.oauth.base import OAuthUserInfo
+from wood.auth.passwords import verify_password
+from wood.auth.schemas import UserCreate
 from wood.auth.service import (
+    activate_user_by_admin,
+    can_manage_user,
+    change_group_by_admin,
+    create_superuser,
     create_verification_token,
+    deactivate_user_by_admin,
     get_mfa_enabled,
     get_or_create_oauth_user,
     issue_tokens,
+    register_user,
     reset_mfa_by_admin,
+    revoke_sessions_by_admin,
     rotate_refresh_token,
     send_mfa_reset_email,
     send_password_reset_email,
@@ -39,7 +51,7 @@ from wood.auth.service import (
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
 
 PROVIDER = "google"
 
@@ -372,6 +384,13 @@ async def test_send_password_reset_email(monkeypatch):
 # reset_mfa_by_admin
 
 
+async def make_owner(session) -> UserModel:
+    owner = await make_user(session, email="owner@example.com")
+    owner.is_superuser = True
+    await session.commit()
+    return owner
+
+
 async def make_user_with_mfa(session) -> UserModel:
     user = await make_user(session)
     session.add(
@@ -389,8 +408,9 @@ async def make_user_with_mfa(session) -> UserModel:
 async def test_admin_reset_mfa(session):
     user = await make_user_with_mfa(session)
     tokens = await issue_tokens(session, user.id)
+    owner = await make_owner(session)
 
-    await reset_mfa_by_admin(session, user, admin_id=999)
+    await reset_mfa_by_admin(session, owner, user)
 
     assert not await get_mfa_enabled(session, user.id)
     assert await count(session, MfaRecoveryCodeModel) == 0
@@ -400,8 +420,9 @@ async def test_admin_reset_mfa(session):
 
 async def test_admin_reset_without_mfa(session):
     user = await make_user(session)
+    owner = await make_owner(session)
     with pytest.raises(MfaNotEnabledError):
-        await reset_mfa_by_admin(session, user, admin_id=999)
+        await reset_mfa_by_admin(session, owner, user)
 
 
 async def test_send_mfa_reset_email():
@@ -411,3 +432,165 @@ async def test_send_mfa_reset_email():
 
     [email] = sender.sent
     assert email.to == EMAIL
+
+
+async def test_create_superuser(session):
+    user = await create_superuser(session, UserCreate(email=EMAIL, password=PASSWORD))
+
+    assert user.is_superuser
+    assert user.is_verified
+    assert user.group.name == UserGroupEnum.ADMIN
+    assert verify_password(PASSWORD, cast(str, user.hashed_password))
+
+
+async def test_registered_user_is_not_superuser(session):
+    user = await register_user(session, UserCreate(email=EMAIL, password=PASSWORD))
+
+    assert not user.is_superuser
+    assert user.group.name == UserGroupEnum.USER
+
+
+# Адмін керує користувачами
+
+
+def staff(user_id: int, group: UserGroupEnum, superuser: bool = False) -> UserModel:
+    return UserModel(
+        id=user_id, is_superuser=superuser, group=UserGroupModel(name=group)
+    )
+
+
+@pytest.mark.parametrize(
+    ("admin", "user", "allowed"),
+    [
+        pytest.param(
+            staff(1, UserGroupEnum.ADMIN),
+            staff(2, UserGroupEnum.USER),
+            True,
+            id="admin-user",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.ADMIN),
+            staff(2, UserGroupEnum.MODERATOR),
+            True,
+            id="admin-moderator",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.ADMIN),
+            staff(2, UserGroupEnum.ADMIN),
+            False,
+            id="admin-admin",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.USER, superuser=True),
+            staff(2, UserGroupEnum.ADMIN),
+            True,
+            id="owner-admin",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.ADMIN),
+            staff(2, UserGroupEnum.USER, superuser=True),
+            False,
+            id="admin-owner",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.USER, superuser=True),
+            staff(2, UserGroupEnum.USER, superuser=True),
+            False,
+            id="owner-owner",
+        ),
+        pytest.param(
+            staff(1, UserGroupEnum.ADMIN),
+            staff(1, UserGroupEnum.ADMIN),
+            False,
+            id="self",
+        ),
+    ],
+)
+def test_can_manage_user(admin, user, allowed):
+    assert can_manage_user(admin, user) is allowed
+
+
+async def enable_owner_mfa(session, owner: UserModel) -> None:
+    session.add(
+        MfaModel(user_id=owner.id, secret_encrypted="x", enabled_at=datetime.now(UTC))
+    )
+    await session.commit()
+
+
+async def make_group_admin(session) -> UserModel:
+    admin = await make_user(session, email="admin@example.com")
+    await change_group_by_admin(
+        session, await make_owner(session), admin, UserGroupEnum.ADMIN
+    )
+    return admin
+
+
+async def test_deactivate_user_revokes_sessions(session):
+    user = await make_user(session)
+    tokens = await issue_tokens(session, user.id)
+
+    await deactivate_user_by_admin(session, await make_owner(session), user)
+
+    assert user.is_active is False
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, tokens.refresh_token)
+
+
+async def test_activate_user(session):
+    user = await make_user(session, is_active=False)
+
+    await activate_user_by_admin(session, await make_owner(session), user)
+
+    assert user.is_active is True
+
+
+async def test_revoke_sessions_by_admin(session):
+    user = await make_user(session)
+    tokens = await issue_tokens(session, user.id)
+
+    await revoke_sessions_by_admin(session, await make_owner(session), user)
+
+    with pytest.raises(InvalidTokenError):
+        await rotate_refresh_token(session, tokens.refresh_token)
+
+
+async def test_admin_changes_group(session):
+    user = await make_user(session)
+    admin = await make_group_admin(session)
+
+    await change_group_by_admin(session, admin, user, UserGroupEnum.MODERATOR)
+
+    assert user.group.name == UserGroupEnum.MODERATOR
+
+
+async def test_only_owner_grants_admin_group(session):
+    user = await make_user(session)
+    admin = await make_group_admin(session)
+
+    with pytest.raises(PermissionDeniedError):
+        await change_group_by_admin(session, admin, user, UserGroupEnum.ADMIN)
+    assert user.group.name == UserGroupEnum.USER
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        deactivate_user_by_admin,
+        activate_user_by_admin,
+        revoke_sessions_by_admin,
+        reset_mfa_by_admin,
+        lambda session, admin, user: change_group_by_admin(
+            session, admin, user, UserGroupEnum.USER
+        ),
+    ],
+    ids=["deactivate", "activate", "revoke", "reset_mfa", "change_group"],
+)
+async def test_admin_cannot_manage_owner(session, action):
+    admin = await make_group_admin(session)
+    owner = await session.scalar(select(UserModel).where(UserModel.is_superuser))
+    await enable_owner_mfa(session, owner)
+
+    with pytest.raises(PermissionDeniedError):
+        await action(session, admin, owner)
+    assert owner.is_active is True
+    assert await get_mfa_enabled(session, owner.id)

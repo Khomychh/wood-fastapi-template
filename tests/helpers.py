@@ -11,7 +11,9 @@ import pyotp
 from httpx import Response
 from sqlalchemy import func, select
 
-from wood.auth.models import RefreshTokenModel
+from wood.auth.mfa import encrypt_secret, generate_secret
+from wood.auth.models import MfaModel, RefreshTokenModel
+from wood.auth.passwords import hash_password
 from wood.auth.tokens import ALGORITHM, TokenType
 from wood.core.config import settings
 from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
@@ -133,3 +135,45 @@ async def until_rate_limited(
 def totp_code(secret: str, steps_ahead: int = 0) -> str:
     """Код, який зараз показав би застосунок. steps_ahead=1 — код наступних 30 секунд"""
     return pyotp.TOTP(secret).at(time.time() + 30 * steps_ahead)
+
+
+async def make_admin(
+    session, *, superuser: bool = True, group: UserGroupEnum = UserGroupEnum.USER
+) -> UserModel:
+    user = await make_user(session, hashed_password=hash_password(PASSWORD))
+    user.is_superuser = superuser
+    user.group = await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == group)
+    )
+    await session.commit()
+    return user
+
+
+async def enable_mfa(session, user: UserModel) -> str:
+    secret = generate_secret()
+    session.add(
+        MfaModel(
+            user_id=user.id,
+            secret_encrypted=encrypt_secret(secret),
+            enabled_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+    return secret
+
+
+async def admin_login(client, code: str = "", password: str = PASSWORD) -> Response:
+    """Форма входу в адмінку з CSRF-токеном, як у браузері"""
+    page = await client.get("/admin/login")
+    assert 'name="code"' in page.text  # поле коду з нашого шаблону
+    csrf = re.search(r'name="csrftoken" value="([^"]+)"', page.text)
+    assert csrf is not None
+    return await client.post(
+        "/admin/login",
+        data={
+            "username": EMAIL,
+            "password": password,
+            "code": code,
+            "csrftoken": csrf.group(1),
+        },
+    )

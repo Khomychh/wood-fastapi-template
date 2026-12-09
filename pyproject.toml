@@ -22,10 +22,13 @@ dependencies = [
     "pyjwt[crypto]>=2.15.1",
     "pyotp>=2.12.2",
     "sqlalchemy[asyncio]>=2.1.8",
+    "starlette>=1.10.0",
+    "starlette-admin>=1.0.4",
+    "tzdata>=2026.6",
 ]
 
 [project.scripts]
-wood = "wood:main"
+wood = "wood.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]

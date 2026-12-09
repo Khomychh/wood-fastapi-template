@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert, make_url, text, update
 from sqlalchemy.ext.asyncio import (
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login, totp_code
+from wood.admin.app import create_admin
 from wood.core.config import settings
 from wood.core.db import Base, get_session
 from wood.core.email import get_email_sender
@@ -86,6 +88,17 @@ async def client(session_factory, email_sender) -> AsyncIterator[AsyncClient]:
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def admin_client(session_factory, email_sender) -> AsyncIterator[AsyncClient]:
+    """Окремий застосунок лише з адмінкою, з тестовою БД і фейковою поштою"""
+    admin_app = FastAPI()
+    create_admin(session_factory, email_sender).mount_to(admin_app)
+    # https: cookie сесії адмінки має прапорець Secure
+    transport = ASGITransport(app=admin_app)
+    async with AsyncClient(transport=transport, base_url="https://test") as client:
+        yield client
 
 
 @pytest.fixture
