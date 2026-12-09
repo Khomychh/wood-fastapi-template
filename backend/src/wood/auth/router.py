@@ -22,6 +22,7 @@ from wood.auth.exceptions import (
     InvalidMfaCodeError,
     MfaNotEnabledError,
     MfaSetupRequiredError,
+    RegistrationClosedError,
     UserAlreadyExistsError,
 )
 from wood.auth.oauth.base import OAuthError
@@ -85,6 +86,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     dependencies=[Depends(rate_limit("10/hour"))],
     response_model=UserRead,
     responses={
+        status.HTTP_403_FORBIDDEN: {"description": "Registration is closed"},
         status.HTTP_409_CONFLICT: {
             "description": "User with this email already exists"
         },
@@ -98,6 +100,12 @@ async def register(
 ):
     try:
         user = await register_user(session, data)
+    except RegistrationClosedError as e:
+        raise ApiError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="registration_closed",
+            detail="Registration is closed",
+        ) from e
     except UserAlreadyExistsError as e:
         raise ApiError(
             status_code=status.HTTP_409_CONFLICT,
@@ -199,7 +207,8 @@ async def refresh(
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Invalid authorization code"},
         status.HTTP_403_FORBIDDEN: {
-            "description": "Email is not verified or user is inactive"
+            "description": "Email is not verified, user is inactive "
+            "or registration is closed"
         },
         status.HTTP_404_NOT_FOUND: {"description": "Unknown OAuth provider"},
     },
@@ -243,6 +252,12 @@ async def oauth_login(
             status_code=status.HTTP_403_FORBIDDEN,
             code="user_inactive",
             detail="User is inactive",
+        ) from e
+    except RegistrationClosedError as e:
+        raise ApiError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="registration_closed",
+            detail="Registration is closed",
         ) from e
 
     result = await login_or_challenge(session, user, oauth_provider.name)
