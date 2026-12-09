@@ -462,6 +462,34 @@ async def logout_all_sessions(session: AsyncSession, user_id: int) -> None:
     )
 
 
+async def delete_expired_tokens(session: AsyncSession) -> tuple[int, int]:
+    """Видаляє прострочені refresh- і email-токени. Повертає, скільки кожних видалено.
+
+    Прострочений токен нічого не відкриває: JWT з минулим exp відхиляється ще до пошуку
+    в БД, а email-токен перевіряє expires_at. Тож рядок можна видалити, навіть якщо токен
+    відкликали чи не використали, і виявлення повторного використання від цього не слабшає
+    """
+    now = datetime.now(UTC)
+    refresh_ids = await session.scalars(
+        delete(RefreshTokenModel)
+        .where(RefreshTokenModel.expires_at < now)
+        .returning(RefreshTokenModel.id)
+    )
+    refresh_count = len(refresh_ids.all())
+    email_ids = await session.scalars(
+        delete(EmailTokenModel)
+        .where(EmailTokenModel.expires_at < now)
+        .returning(EmailTokenModel.id)
+    )
+    email_count = len(email_ids.all())
+    await session.commit()
+    logger.info(
+        "Expired tokens deleted",
+        extra={"refresh_tokens": refresh_count, "email_tokens": email_count},
+    )
+    return refresh_count, email_count
+
+
 async def create_verification_token(session: AsyncSession, user: UserModel) -> str:
     """Створює токен для верифікації електронної пошти. Повертає сам токен, у БД лише його хеш"""
     if user.is_verified:
