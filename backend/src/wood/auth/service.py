@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from wood.audit.service import add_audit_entry
 from wood.auth.exceptions import (
     EmailAlreadyVerifiedError,
     EmailNotVerifiedError,
@@ -241,6 +242,7 @@ async def deactivate_user_by_admin(
     _check_can_manage(admin, user)
     user.is_active = False
     await _revoke_all_refresh_tokens(session, user.id)
+    _audit_user_action(session, admin, "user.deactivate", user)
     await session.commit()
     logger.warning(
         "User deactivated by admin", extra={"user_id": user.id, "admin_id": admin.id}
@@ -252,6 +254,7 @@ async def activate_user_by_admin(
 ) -> None:
     _check_can_manage(admin, user)
     user.is_active = True
+    _audit_user_action(session, admin, "user.activate", user)
     await session.commit()
     logger.warning(
         "User activated by admin", extra={"user_id": user.id, "admin_id": admin.id}
@@ -263,6 +266,7 @@ async def revoke_sessions_by_admin(
 ) -> None:
     _check_can_manage(admin, user)
     await _revoke_all_refresh_tokens(session, user.id)
+    _audit_user_action(session, admin, "user.revoke_sessions", user)
     await session.commit()
     logger.warning(
         "Sessions revoked by admin", extra={"user_id": user.id, "admin_id": admin.id}
@@ -280,6 +284,14 @@ async def change_group_by_admin(
     old_group = user.group.name
     stmt = select(UserGroupModel).where(UserGroupModel.name == group)
     user.group = (await session.scalars(stmt)).one()
+    _audit_user_action(
+        session,
+        admin,
+        "user.change_group",
+        user,
+        old_group=old_group,
+        new_group=group,
+    )
     await session.commit()
     logger.warning(
         "Group changed by admin",
@@ -597,6 +609,7 @@ async def invite_user_by_admin(
         await session.rollback()
         raise UserAlreadyExistsError(email) from e
 
+    _audit_user_action(session, admin, "user.invite", user, group=group)
     token = await _create_invite_token(session, user.id)
     logger.warning(
         "User invited by admin",
@@ -619,6 +632,7 @@ async def resend_invite_by_admin(
         raise InactiveUserError
 
     await _invalidate_email_tokens(session, user.id, EmailTokenPurpose.INVITE)
+    _audit_user_action(session, admin, "user.resend_invite", user)
     token = await _create_invite_token(session, user.id)
     logger.warning(
         "Invite resent by admin", extra={"user_id": user.id, "admin_id": admin.id}
@@ -738,6 +752,7 @@ async def reset_mfa_by_admin(
     _check_can_manage(admin, user)
     await _remove_mfa(session, user.id)
     await _revoke_all_refresh_tokens(session, user.id)
+    _audit_user_action(session, admin, "user.reset_mfa", user)
     await session.commit()
     logger.warning(
         "MFA reset by admin", extra={"user_id": user.id, "admin_id": admin.id}
@@ -975,6 +990,20 @@ async def _verify_mfa_code(session: AsyncSession, mfa: MfaModel, code: str) -> N
         raise InvalidMfaCodeError
     recovery.used_at = datetime.now(UTC)
     logger.warning("MFA recovery code used", extra={"user_id": user_id})
+
+
+def _audit_user_action(
+    session: AsyncSession, admin: UserModel, action: str, user: UserModel, **data
+) -> None:
+    """Запис у журнал про дію адміна над користувачем. Не комітить"""
+    add_audit_entry(
+        session,
+        action,
+        actor_id=admin.id,
+        target_type="user",
+        target_id=user.id,
+        data=data,
+    )
 
 
 def _check_can_manage(admin: UserModel, user: UserModel) -> None:
