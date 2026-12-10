@@ -4,6 +4,7 @@ Alembic (autogenerate) і тести (create_all) бачать лише імпо
 тому кожну нову модель треба додати сюди.
 """
 
+from wood.audit.models import AuditLogModel
 from wood.auth.models import (
     EmailTokenModel,
     MfaModel,
@@ -14,6 +15,7 @@ from wood.auth.models import (
 from wood.users.models import UserGroupModel, UserModel, UserProfileModel
 
 __all__ = [
+    "AuditLogModel",
     "EmailTokenModel",
     "MfaModel",
     "MfaRecoveryCodeModel",

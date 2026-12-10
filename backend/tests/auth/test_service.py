@@ -14,6 +14,7 @@ from tests.helpers import (
     get_refresh_tokens,
     make_user,
 )
+from wood.audit.models import AuditLogModel
 from wood.auth.exceptions import (
     EmailNotVerifiedError,
     InactiveUserError,
@@ -747,3 +748,98 @@ async def test_resend_invite_to_inactive_rejected(session):
     with pytest.raises(InactiveUserError):
         await resend_invite_by_admin(session, owner, user)
     assert await count(session, EmailTokenModel) == 1
+
+
+# Журнал дій адміна
+
+
+async def get_audit(session_factory) -> list[AuditLogModel]:
+    """Записи з окремої сесії: видно лише закомічене, як і в справжньому запиті"""
+    async with session_factory() as session:
+        stmt = select(AuditLogModel).order_by(AuditLogModel.id)
+        return list(await session.scalars(stmt))
+
+
+@pytest.mark.parametrize(
+    ("action", "name"),
+    [
+        (deactivate_user_by_admin, "user.deactivate"),
+        (activate_user_by_admin, "user.activate"),
+        (revoke_sessions_by_admin, "user.revoke_sessions"),
+    ],
+    ids=["deactivate", "activate", "revoke"],
+)
+async def test_admin_action_audited(session, session_factory, action, name):
+    user = await make_user(session)
+    owner = await make_owner(session)
+
+    await action(session, owner, user)
+
+    [entry] = await get_audit(session_factory)
+    assert entry.action == name
+    assert entry.actor_id == owner.id
+    assert (entry.target_type, entry.target_id) == ("user", str(user.id))
+
+
+async def test_reset_mfa_audited(session, session_factory):
+    user = await make_user_with_mfa(session)
+    owner = await make_owner(session)
+
+    await reset_mfa_by_admin(session, owner, user)
+
+    [entry] = await get_audit(session_factory)
+    assert entry.action == "user.reset_mfa"
+
+
+async def test_change_group_audited_with_old_and_new(session, session_factory):
+    user = await make_user(session)
+    owner = await make_owner(session)
+
+    await change_group_by_admin(session, owner, user, UserGroupEnum.MODERATOR)
+
+    [entry] = await get_audit(session_factory)
+    assert entry.action == "user.change_group"
+    assert entry.data == {"old_group": "user", "new_group": "moderator"}
+
+
+async def test_invite_audited(session, session_factory):
+    owner = await make_owner(session)
+
+    user, _ = await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+
+    [entry] = await get_audit(session_factory)
+    assert (entry.action, entry.target_id) == ("user.invite", str(user.id))
+    assert entry.data == {"group": "user"}
+
+
+async def test_resend_invite_audited(session, session_factory):
+    owner = await make_owner(session)
+    user, _ = await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+
+    await resend_invite_by_admin(session, owner, user)
+
+    entries = await get_audit(session_factory)
+    assert entries[-1].action == "user.resend_invite"
+
+
+async def test_denied_action_not_audited(session, session_factory):
+    admin = await make_group_admin(session)
+    owner = (
+        await session.scalars(select(UserModel).where(UserModel.is_superuser))
+    ).one()
+    before = len(await get_audit(session_factory))
+
+    with pytest.raises(PermissionDeniedError):
+        await deactivate_user_by_admin(session, admin, owner)
+
+    assert len(await get_audit(session_factory)) == before
+
+
+async def test_failed_invite_not_audited(session, session_factory):
+    owner = await make_owner(session)
+    await make_user(session, email=INVITED)
+
+    with pytest.raises(UserAlreadyExistsError):
+        await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+
+    assert await get_audit(session_factory) == []

@@ -10,6 +10,7 @@ from tests.helpers import (
     token_from_email,
     totp_code,
 )
+from wood.audit.models import AuditLogModel
 from wood.auth.exceptions import InvalidEmailTokenError
 from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
@@ -250,3 +251,13 @@ async def test_resend_invite_rejected(
 
     assert r.status_code == 400
     assert email_sender.sent == []
+
+
+async def test_action_audited_with_logged_in_admin(session, admin_client, logged_in):
+    player = await make_user(session, email=PLAYER_EMAIL)
+
+    await run_action(admin_client, player, "deactivate")
+
+    entry = (await session.scalars(select(AuditLogModel))).one()
+    assert entry.actor_id == logged_in.id
+    assert entry.target_id == str(player.id)

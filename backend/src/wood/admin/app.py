@@ -7,6 +7,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette_admin.contrib.sqla import Admin
 
 from wood.admin.auth import AdminAuthProvider
+from wood.audit.admin import AuditLogView
 from wood.core.config import settings
 from wood.core.email import EmailSender
 from wood.users.admin import UserView
@@ -40,4 +41,5 @@ def create_admin(
         ],
     )
     admin.add_view(UserView(email_sender))
+    admin.add_view(AuditLogView())
     return admin
