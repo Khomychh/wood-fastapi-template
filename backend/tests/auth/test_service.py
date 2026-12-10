@@ -11,21 +11,18 @@ from tests.helpers import (
     FakeEmailSender,
     count,
     encode_token,
+    get_audit,
     get_refresh_tokens,
+    make_group_admin,
+    make_owner,
     make_user,
 )
-from wood.audit.models import AuditLogModel
 from wood.auth.exceptions import (
-    DefaultGroupPermissionsError,
     EmailNotVerifiedError,
-    GroupAlreadyExistsError,
-    GroupNotEmptyError,
     InactiveUserError,
     InvalidEmailTokenError,
     InviteNotPendingError,
     MfaNotEnabledError,
-    ProtectedGroupError,
-    UnknownGroupError,
     UserAlreadyExistsError,
 )
 from wood.auth.mfa import hash_recovery_code
@@ -43,21 +40,15 @@ from wood.auth.schemas import UserCreate
 from wood.auth.service import (
     accept_invite,
     activate_user_by_admin,
-    change_group_by_admin,
-    change_group_permissions_by_admin,
-    create_group_by_admin,
     create_superuser,
     create_verification_token,
     deactivate_user_by_admin,
     delete_expired_tokens,
-    delete_group_by_admin,
-    get_assignable_groups,
     get_mfa_enabled,
     get_or_create_oauth_user,
     invite_user_by_admin,
     issue_tokens,
     register_user,
-    rename_group_by_admin,
     resend_invite_by_admin,
     reset_mfa_by_admin,
     revoke_sessions_by_admin,
@@ -71,7 +62,7 @@ from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
 from wood.users.exceptions import PermissionDeniedError
 from wood.users.models import UserGroupModel, UserModel
-from wood.users.permissions import Permission
+from wood.users.service import change_group_by_admin
 
 PROVIDER = "google"
 
@@ -404,13 +395,6 @@ async def test_send_password_reset_email(monkeypatch):
 # reset_mfa_by_admin
 
 
-async def make_owner(session) -> UserModel:
-    owner = await make_user(session, email="owner@example.com")
-    owner.is_superuser = True
-    await session.commit()
-    return owner
-
-
 async def make_user_with_mfa(session) -> UserModel:
     user = await make_user(session)
     session.add(
@@ -480,12 +464,6 @@ async def enable_owner_mfa(session, owner: UserModel) -> None:
     await session.commit()
 
 
-async def make_group_admin(session) -> UserModel:
-    admin = await make_user(session, email="admin@example.com")
-    await change_group_by_admin(session, await make_owner(session), admin, "admin")
-    return admin
-
-
 async def test_deactivate_user_revokes_sessions(session):
     user = await make_user(session)
     tokens = await issue_tokens(session, user.id)
@@ -515,37 +493,12 @@ async def test_revoke_sessions_by_admin(session):
         await rotate_refresh_token(session, tokens.refresh_token)
 
 
-async def test_admin_changes_group(session):
-    user = await make_user(session)
-    admin = await make_group_admin(session)
-
-    await change_group_by_admin(session, admin, user, "moderator")
-
-    assert user.group.name == "moderator"
-
-
 async def test_view_only_staff_cannot_invite(session):
     viewer = await make_user(session, email="viewer@example.com")
     await change_group_by_admin(session, await make_owner(session), viewer, "viewer")
 
     with pytest.raises(PermissionDeniedError):
         await invite_user_by_admin(session, viewer, INVITED, "user")
-
-
-async def test_change_to_unknown_group(session):
-    user = await make_user(session)
-
-    with pytest.raises(UnknownGroupError):
-        await change_group_by_admin(session, await make_owner(session), user, "nope")
-
-
-async def test_only_owner_grants_admin_group(session):
-    user = await make_user(session)
-    admin = await make_group_admin(session)
-
-    with pytest.raises(PermissionDeniedError):
-        await change_group_by_admin(session, admin, user, "admin")
-    assert user.group.name == "user"
 
 
 @pytest.mark.parametrize(
@@ -719,13 +672,6 @@ async def test_resend_invite_to_inactive_rejected(session):
 # Журнал дій адміна
 
 
-async def get_audit(session_factory) -> list[AuditLogModel]:
-    """Записи з окремої сесії: видно лише закомічене, як і в справжньому запиті"""
-    async with session_factory() as session:
-        stmt = select(AuditLogModel).order_by(AuditLogModel.id)
-        return list(await session.scalars(stmt))
-
-
 @pytest.mark.parametrize(
     ("action", "name"),
     [
@@ -755,17 +701,6 @@ async def test_reset_mfa_audited(session, session_factory):
 
     [entry] = await get_audit(session_factory)
     assert entry.action == "user.reset_mfa"
-
-
-async def test_change_group_audited_with_old_and_new(session, session_factory):
-    user = await make_user(session)
-    owner = await make_owner(session)
-
-    await change_group_by_admin(session, owner, user, "moderator")
-
-    [entry] = await get_audit(session_factory)
-    assert entry.action == "user.change_group"
-    assert entry.data == {"old_group": "user", "new_group": "moderator"}
 
 
 async def test_invite_audited(session, session_factory):
@@ -832,156 +767,3 @@ async def test_admin_cannot_grant_staff_group(session):
     with pytest.raises(PermissionDeniedError):
         await invite_user_by_admin(session, admin, INVITED, "viewer")
     assert user.group.name == "user"
-
-
-async def test_assignable_groups(session):
-    """Власнику — усі групи, іншому адміну — лише групи без admin.access"""
-    admin = await make_group_admin(session)
-    owner = (
-        await session.scalars(select(UserModel).where(UserModel.is_superuser))
-    ).one()
-
-    assert await get_assignable_groups(session, owner) == [
-        "user",
-        "moderator",
-        "admin",
-        "viewer",
-        "no_admin",
-    ]
-    assert await get_assignable_groups(session, admin) == [
-        "user",
-        "moderator",
-        "no_admin",
-    ]
-
-
-async def test_create_group_audited(session, session_factory):
-    owner = await make_owner(session)
-
-    group = await create_group_by_admin(
-        session, owner, "secretary", [Permission.ADMIN_ACCESS, Permission.AUDIT_VIEW]
-    )
-
-    assert (await get_group(session, "secretary")).permissions == [
-        "admin.access",
-        "audit.view",
-    ]
-    [entry] = await get_audit(session_factory)
-    assert entry.action == "group.create"
-    assert entry.actor_id == owner.id
-    assert (entry.target_type, entry.target_id) == ("group", str(group.id))
-
-
-async def test_create_existing_group(session):
-    with pytest.raises(GroupAlreadyExistsError):
-        await create_group_by_admin(session, await make_owner(session), "moderator", [])
-
-
-async def test_change_group_permissions_audited(session, session_factory):
-    owner = await make_owner(session)
-    group = await get_group(session, "moderator")
-
-    await change_group_permissions_by_admin(
-        session, owner, group, [Permission.USERS_VIEW]
-    )
-
-    assert (await get_group(session, "moderator")).permissions == ["users.view"]
-    [entry] = await get_audit(session_factory)
-    assert entry.action == "group.change_permissions"
-    assert entry.data["old_permissions"] == []
-    assert entry.data["new_permissions"] == ["users.view"]
-
-
-@pytest.mark.parametrize(
-    "action",
-    [
-        lambda session, admin, group: create_group_by_admin(
-            session, admin, "secretary", []
-        ),
-        lambda session, admin, group: change_group_permissions_by_admin(
-            session, admin, group, [Permission.USERS_VIEW]
-        ),
-        lambda session, admin, group: rename_group_by_admin(
-            session, admin, group, "renamed"
-        ),
-        lambda session, admin, group: delete_group_by_admin(session, admin, group),
-    ],
-    ids=["create", "change_permissions", "rename", "delete"],
-)
-async def test_only_owner_manages_groups(session, action):
-    """Навіть адмін з усіма правами: інакше він дав би собі чи іншим нові права"""
-    admin = await make_group_admin(session)
-    group = await get_group(session, "moderator")
-
-    with pytest.raises(PermissionDeniedError):
-        await action(session, admin, group)
-    assert (await get_group(session, "moderator")).permissions == []
-
-
-async def test_default_group_gets_no_permissions(session):
-    """Інакше права отримав би кожен, хто зареєструвався"""
-    group = await get_group(session, "user")
-
-    with pytest.raises(DefaultGroupPermissionsError):
-        await change_group_permissions_by_admin(
-            session, await make_owner(session), group, [Permission.USERS_VIEW]
-        )
-
-
-async def test_rename_group_audited(session, session_factory):
-    owner = await make_owner(session)
-    group = await get_group(session, "moderator")
-
-    await rename_group_by_admin(session, owner, group, "helper")
-
-    assert (await get_group(session, "helper")).id == group.id
-    [entry] = await get_audit(session_factory)
-    assert entry.action == "group.rename"
-    assert entry.data == {"name": "helper", "old_name": "moderator"}
-
-
-async def test_rename_to_existing_name(session):
-    group = await get_group(session, "moderator")
-
-    with pytest.raises(GroupAlreadyExistsError):
-        await rename_group_by_admin(session, await make_owner(session), group, "viewer")
-
-
-@pytest.mark.parametrize("name", ["user", "admin"])
-async def test_protected_group_not_renamed_or_deleted(session, name):
-    """На user і admin спирається код"""
-    owner = await make_owner(session)
-    group = await get_group(session, name)
-
-    with pytest.raises(ProtectedGroupError):
-        await rename_group_by_admin(session, owner, group, "renamed")
-    with pytest.raises(ProtectedGroupError):
-        await delete_group_by_admin(session, owner, group)
-
-
-async def test_delete_empty_group_audited(session, session_factory):
-    owner = await make_owner(session)
-    group = await get_group(session, "moderator")
-
-    await delete_group_by_admin(session, owner, group)
-
-    assert (
-        await session.scalar(
-            select(UserGroupModel).where(UserGroupModel.name == "moderator")
-        )
-        is None
-    )
-    [entry] = await get_audit(session_factory)
-    assert entry.action == "group.delete"
-    assert entry.target_id == str(group.id)
-
-
-async def test_group_with_users_not_deleted(session):
-    user = await make_user(session)
-    owner = await make_owner(session)
-    await change_group_by_admin(session, owner, user, "moderator")
-
-    with pytest.raises(GroupNotEmptyError):
-        await delete_group_by_admin(
-            session, owner, await get_group(session, "moderator")
-        )

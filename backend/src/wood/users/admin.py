@@ -11,31 +11,19 @@ from starlette_admin.contrib.sqla import ModelView
 from starlette_admin.exceptions import ActionFailed, FormValidationError
 
 from wood.auth.exceptions import (
-    DefaultGroupPermissionsError,
-    GroupAlreadyExistsError,
-    GroupNotEmptyError,
     InactiveUserError,
     InviteNotPendingError,
     MfaNotEnabledError,
-    ProtectedGroupError,
-    UnknownGroupError,
     UserAlreadyExistsError,
 )
-from wood.auth.schemas import GroupForm, InviteRequest
+from wood.auth.schemas import InviteRequest
 from wood.auth.service import (
-    PROTECTED_GROUPS,
     activate_user_by_admin,
-    change_group_by_admin,
-    change_group_permissions_by_admin,
-    create_group_by_admin,
     deactivate_user_by_admin,
-    delete_group_by_admin,
-    get_assignable_groups,
     get_linked_providers,
     get_mfa_enabled,
     invite_user_by_admin,
     is_invite_pending,
-    rename_group_by_admin,
     resend_invite_by_admin,
     reset_mfa_by_admin,
     revoke_sessions_by_admin,
@@ -44,10 +32,29 @@ from wood.auth.service import (
 )
 from wood.core.email import EmailSender
 from wood.core.storage import get_file_storage, public_url
-from wood.users.exceptions import AvatarNotSetError, PermissionDeniedError
+from wood.users.exceptions import (
+    AvatarNotSetError,
+    DefaultGroupPermissionsError,
+    GroupAlreadyExistsError,
+    GroupNotEmptyError,
+    PermissionDeniedError,
+    ProtectedGroupError,
+    UnknownGroupError,
+)
 from wood.users.models import DEFAULT_GROUP, UserGroupModel, UserModel
 from wood.users.permissions import Permission, can_manage_user, has_permission
-from wood.users.service import get_avatar_key, remove_avatar_by_admin
+from wood.users.schemas import GroupForm
+from wood.users.service import (
+    PROTECTED_GROUPS,
+    change_group_by_admin,
+    change_group_permissions_by_admin,
+    create_group_by_admin,
+    delete_group_by_admin,
+    get_assignable_groups,
+    get_avatar_key,
+    remove_avatar_by_admin,
+    rename_group_by_admin,
+)
 
 
 class GroupField(StringField):
@@ -100,7 +107,7 @@ async def invite_form(request: Request) -> str:
 
 
 class UserView(ModelView):
-    """Користувачі: лише перегляд і дії через сервіси auth.
+    """Користувачі: лише перегляд і дії через сервіси auth і users.
 
     Ні форми створення (користувачі приходять через реєстрацію, OAuth, CLI чи запрошення),
     ні видалення (замість нього деактивація), ні форми редагування: кожна зміна йде
@@ -312,7 +319,7 @@ def _parse_group_form(data: dict[str, Any]) -> GroupForm:
 class GroupView(ModelView):
     """Групи й їхні права. Бачить і змінює лише власник системи.
 
-    Звичайні форми бібліотеки, але зберігають і видаляють сервіси auth: там перевірка
+    Звичайні форми бібліотеки, але зберігають і видаляють сервіси users: там перевірка
     прав і запис у журнал. Групи user і admin не перейменовуються й не видаляються:
     на них спирається код. Видалити можна лише порожню групу
     """

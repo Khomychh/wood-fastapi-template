@@ -4,7 +4,6 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from wood.auth.mfa import normalize_code
 from wood.auth.passwords import validate_password_strength
-from wood.users.permissions import Permission
 from wood.users.schemas import normalize_email
 
 
@@ -103,21 +102,6 @@ class InviteRequest(BaseModel):
         """Clean and normalize email address before validation."""
         if isinstance(value, str):
             return normalize_email(value)
-        return value
-
-
-class GroupForm(BaseModel):
-    """Форма групи в адмінці: створення й редагування"""
-
-    # Назва потрапляє в журнал і, можливо, в код проєкту, тож лише латиниця, цифри й _
-    name: str = Field(max_length=50, pattern=r"^[a-z][a-z0-9_]*$")
-    permissions: list[Permission]
-
-    @field_validator("name", mode="before")
-    @classmethod
-    def _normalize_name(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip().lower()
         return value
 
 
