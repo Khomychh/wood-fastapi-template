@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal
 
 from cryptography.fernet import Fernet
@@ -58,6 +59,9 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: SecretStr | None = None
     SMTP_USE_TLS: bool = False  # TLS одразу, зазвичай порт 465
     SMTP_START_TLS: bool = False  # Перехід на TLS після з'єднання, зазвичай порт 587
+
+    # Тека для завантажених файлів (аватари тощо). Відносний шлях - від теки запуску
+    STORAGE_DIR: Path = Path("storage")
 
     @field_validator("MFA_ENCRYPTION_KEY")
     @classmethod
