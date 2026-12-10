@@ -90,12 +90,18 @@ jobs:
     defaults:
       run:
         working-directory: .
+    env:
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      TARGET: ${{ secrets.DEPLOY_TARGET }}
     steps:
+      # Поки сервера немає, секретів теж немає: деплой пропускається, CI лишається зеленим
+      - name: No server yet
+        if: env.TARGET == ''
+        run: echo "::notice::DEPLOY_TARGET is not set, deploy skipped"
+
       - name: Deploy
-        env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          TARGET: ${{ secrets.DEPLOY_TARGET }}
+        if: env.TARGET != ''
         run: |
           mkdir -p ~/.ssh
           echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts

@@ -133,6 +133,8 @@ docker compose run --rm migrate alembic downgrade -1
      що на сервері показує `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`:
      так CI не підключиться до підмінного сервера.
 
+Поки `DEPLOY_TARGET` не задано (сервера ще немає), задача `deploy` пропускається.
+
 ## Бекапи
 `./backup.sh` робить стиснений дамп БД і архів завантажених файлів (том `storage`: аватари
 тощо) у `deploy/backups/` з однаковою датою в назві й видаляє копії, старші
