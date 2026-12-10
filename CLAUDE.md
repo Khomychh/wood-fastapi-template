@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Монорепозиторій гри wood.
+Монорепозиторій проєкту wood, створений із шаблону бекенду.
 
 - `backend/` — API (FastAPI). Правила й команди — у `backend/CLAUDE.md`, архітектура — у `backend/docs/architecture.md`. Команди бекенду запускай з `backend/`.
 - `frontend/` — згодом.

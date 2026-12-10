@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-Бекенд гри wood (папка `backend/` монорепозиторію): FastAPI + async SQLAlchemy 2 (asyncpg), Postgres 17, `uv`.
-Зараз реалізовано авторизацію; згодом цей код стане основою шаблону для інших проєктів.
+Бекенд проєкту wood (папка `backend/` монорепозиторію): FastAPI + async SQLAlchemy 2 (asyncpg), Postgres 17, `uv`.
+Основа з шаблону: вхід, ролі, адмінка, файли. Логіка самого проєкту — окремими доменами.
 Деталі архітектури — у `docs/architecture.md`, читай його перед змінами в auth/OAuth.
 
 ## Команди
@@ -14,7 +14,7 @@
 - Міграція: `uv run alembic revision --autogenerate -m "..."` → `uv run alembic upgrade head`
 
 ## Правила
-- Код поділено за доменами: `core/`, `users/`, `auth/`, згодом — домени гри. У домені лише потрібні модулі з набору: `models`, `schemas`, `service`, `router`, `admin`, `dependencies`, `exceptions`.
+- Код поділено за доменами: `core/`, `users/`, `auth/`, згодом — домени проєкту. У домені лише потрібні модулі з набору: `models`, `schemas`, `service`, `router`, `admin`, `dependencies`, `exceptions`.
 - Залежності: `auth` → `users` → `core`, ніколи навпаки. `audit` залежить лише від `users` і `core`, писати в нього може будь-який домен. Роутер і розділ адмінки (`admin.py`) можуть брати залежності й сервіси з іншого домену.
 - Точки входу — `main.py`, `admin/`, `cli.py`: лише збирають домени й налаштовують застосунок, логіки в них немає. Від них не залежить ніхто. Новий розділ адмінки — `<домен>/admin.py` + `add_view` в `admin/app.py`; він перевіряє своє право (`users/permissions.py`) в `is_accessible`.
 - `UserModel` не має зворотних зв'язків на моделі інших доменів. Вони посилаються на користувача через `user_id` і, за потреби, `relationship()` на своєму боці.
