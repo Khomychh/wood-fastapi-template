@@ -10,7 +10,7 @@ from wood.admin.auth import AdminAuthProvider
 from wood.audit.admin import AuditLogView
 from wood.core.config import settings
 from wood.core.email import EmailSender
-from wood.users.admin import UserView
+from wood.users.admin import GroupView, UserView
 
 
 def create_admin(
@@ -42,4 +42,5 @@ def create_admin(
     )
     admin.add_view(UserView(email_sender))
     admin.add_view(AuditLogView())
+    admin.add_view(GroupView())
     return admin
