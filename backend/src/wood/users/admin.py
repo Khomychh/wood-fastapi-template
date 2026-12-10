@@ -5,28 +5,40 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette_admin import BooleanField, StringField
+from starlette_admin import BooleanField, EnumField, StringField
 from starlette_admin.actions import ActionSelection, action, row_action
 from starlette_admin.contrib.sqla import ModelView
-from starlette_admin.exceptions import ActionFailed
+from starlette_admin.exceptions import ActionFailed, FormValidationError
 
 from wood.auth.exceptions import (
+    DefaultGroupPermissionsError,
+    GroupAlreadyExistsError,
+    GroupNotEmptyError,
     InactiveUserError,
     InviteNotPendingError,
     MfaNotEnabledError,
     PermissionDeniedError,
+    ProtectedGroupError,
+    UnknownGroupError,
     UserAlreadyExistsError,
 )
-from wood.auth.schemas import InviteRequest
+from wood.auth.permissions import Permission, has_permission
+from wood.auth.schemas import GroupForm, InviteRequest
 from wood.auth.service import (
+    PROTECTED_GROUPS,
     activate_user_by_admin,
     can_manage_user,
     change_group_by_admin,
+    change_group_permissions_by_admin,
+    create_group_by_admin,
     deactivate_user_by_admin,
+    delete_group_by_admin,
+    get_assignable_groups,
     get_linked_providers,
     get_mfa_enabled,
     invite_user_by_admin,
     is_invite_pending,
+    rename_group_by_admin,
     resend_invite_by_admin,
     reset_mfa_by_admin,
     revoke_sessions_by_admin,
@@ -34,7 +46,7 @@ from wood.auth.service import (
     send_mfa_reset_email,
 )
 from wood.core.email import EmailSender
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import DEFAULT_GROUP, UserGroupModel, UserModel
 
 
 class GroupField(StringField):
@@ -53,33 +65,29 @@ class OAuthField(StringField):
         return ", ".join(providers) or "-"
 
 
-def _group_select(selected: str, groups: Iterable[UserGroupEnum]) -> str:
+def _group_select(selected: str, groups: Iterable[str]) -> str:
     options = "".join(
-        f'<option value="{g}"{" selected" if g == selected else ""}>{escape(g)}</option>'
+        f'<option value="{escape(g)}"{" selected" if g == selected else ""}>{escape(g)}</option>'
         for g in groups
     )
     return f'<select class="form-select" name="group">{options}</select>'
 
 
-def _assignable_groups(request: Request) -> list[UserGroupEnum]:
-    """Групи, які поточний адмін може дати. Групу admin дає лише власник:
-    іншим адмінам цей варіант однаково не спрацює, тож його не показуємо"""
-    return [
-        g
-        for g in UserGroupEnum
-        if g != UserGroupEnum.ADMIN or request.state.staff_user.is_superuser
-    ]
+async def group_form(request: Request, obj: UserModel) -> str:
+    groups = await get_assignable_groups(
+        request.state.session, request.state.staff_user
+    )
+    return f"<form>{_group_select(obj.group.name, groups)}</form>"
 
 
-def group_form(request: Request, obj: UserModel) -> str:
-    return f"<form>{_group_select(obj.group.name, _assignable_groups(request))}</form>"
-
-
-def invite_form(request: Request) -> str:
+async def invite_form(request: Request) -> str:
+    groups = await get_assignable_groups(
+        request.state.session, request.state.staff_user
+    )
     return (
         "<form>"
         '<input type="email" class="form-control mb-2" name="email" placeholder="Email" required>'
-        f"{_group_select(UserGroupEnum.USER, _assignable_groups(request))}"
+        f"{_group_select(DEFAULT_GROUP, groups)}"
         "</form>"
     )
 
@@ -115,6 +123,14 @@ class UserView(ModelView):
             UserModel, icon="fa fa-users", display_name="Users", key="users"
         )
         self.email_sender = email_sender
+
+    def is_accessible(self, request: Request) -> bool:
+        return has_permission(request.state.staff_user, Permission.USERS_VIEW)
+
+    async def is_action_allowed(self, request: Request, name: str) -> bool:
+        if name == "invite":
+            return has_permission(request.state.staff_user, Permission.USERS_EDIT)
+        return await super().is_action_allowed(request, name)
 
     def can_create(self, request: Request) -> bool:
         return False
@@ -189,6 +205,8 @@ class UserView(ModelView):
             )
         except PermissionDeniedError as e:
             raise ActionFailed("Not enough permissions") from e
+        except UnknownGroupError as e:
+            raise ActionFailed("Unknown group") from e
         except UserAlreadyExistsError as e:
             raise ActionFailed("User with this email already exists") from e
         await send_invite_email(self.email_sender, user.email, token)
@@ -223,12 +241,11 @@ class UserView(ModelView):
         icon_class="fa fa-user-tag",
     )
     async def change_group_row_action(self, request: Request, pk: Any) -> None:
-        value = (await request.form()).get("group")
+        group = str((await request.form()).get("group") or "")
         try:
-            group = UserGroupEnum(value)
-        except ValueError as e:
+            await self._run(request, pk, change_group_by_admin, group)
+        except UnknownGroupError as e:
             raise ActionFailed("Unknown group") from e
-        await self._run(request, pk, change_group_by_admin, group)
 
     @row_action(
         name="reset_mfa",
@@ -257,3 +274,113 @@ class UserView(ModelView):
         except InactiveUserError as e:
             raise ActionFailed("User is inactive") from e
         await send_invite_email(self.email_sender, user.email, token)
+
+
+DEFAULT_GROUP_ERROR = "The group of new users can't have permissions"
+NAME_ERROR = "Use lowercase latin letters, digits and _"
+
+
+def _parse_group_form(data: dict[str, Any]) -> GroupForm:
+    try:
+        return GroupForm.model_validate(data)
+    except ValidationError as e:
+        if any(err["loc"][0] == "name" for err in e.errors()):
+            raise FormValidationError({"name": NAME_ERROR}) from e
+        raise FormValidationError({"permissions": "Unknown permission"}) from e
+
+
+class GroupView(ModelView):
+    """Групи й їхні права. Бачить і змінює лише власник системи.
+
+    Звичайні форми бібліотеки, але зберігають і видаляють сервіси auth: там перевірка
+    прав і запис у журнал. Групи user і admin не перейменовуються й не видаляються:
+    на них спирається код. Видалити можна лише порожню групу
+    """
+
+    fields = (
+        StringField("name", required=True),
+        # Галочки — усі права системи з auth/permissions.py
+        EnumField("permissions", choices=[p.value for p in Permission], multiple=True),
+    )
+    fields_default_sort = ("id",)
+    exporters = ()
+    importers = ()
+
+    def __init__(self) -> None:
+        super().__init__(
+            UserGroupModel,
+            icon="fa fa-user-shield",
+            display_name="Groups",
+            key="groups",
+        )
+
+    def is_accessible(self, request: Request) -> bool:
+        return request.state.staff_user.is_superuser
+
+    def can_export(self, request: Request) -> bool:
+        return False
+
+    def can_import(self, request: Request) -> bool:
+        return False
+
+    async def repr(self, obj: UserGroupModel, request: Request) -> str:
+        return obj.name
+
+    async def is_row_action_allowed_for_obj(
+        self, request: Request, name: str, obj: UserGroupModel
+    ) -> bool:
+        # Кнопка видалення не спрацює для user і admin, тож її не показуємо
+        if name == "delete" and obj.name in PROTECTED_GROUPS:
+            return False
+        return await super().is_row_action_allowed_for_obj(request, name, obj)
+
+    async def create(self, request: Request, data: dict[str, Any]) -> UserGroupModel:
+        form = _parse_group_form(data)
+        try:
+            return await create_group_by_admin(
+                request.state.session,
+                request.state.staff_user,
+                form.name,
+                form.permissions,
+            )
+        except GroupAlreadyExistsError as e:
+            raise FormValidationError({"name": "Group already exists"}) from e
+        except DefaultGroupPermissionsError as e:
+            raise FormValidationError({"permissions": DEFAULT_GROUP_ERROR}) from e
+
+    async def edit(
+        self, request: Request, pk: Any, data: dict[str, Any]
+    ) -> UserGroupModel:
+        form = _parse_group_form(data)
+        session = request.state.session
+        owner = request.state.staff_user
+        group = await self.find_by_pk(request, pk)
+        try:
+            # Кожна зміна — окремий запис у журналі, тож без змін нічого не пишемо
+            if form.name != group.name:
+                await rename_group_by_admin(session, owner, group, form.name)
+            if [p.value for p in form.permissions] != group.permissions:
+                await change_group_permissions_by_admin(
+                    session, owner, group, form.permissions
+                )
+        except ProtectedGroupError as e:
+            raise FormValidationError({"name": "This group can't be renamed"}) from e
+        except GroupAlreadyExistsError as e:
+            raise FormValidationError({"name": "Group already exists"}) from e
+        except DefaultGroupPermissionsError as e:
+            raise FormValidationError({"permissions": DEFAULT_GROUP_ERROR}) from e
+        return group
+
+    async def delete(self, request: Request, pks: list[Any]) -> int:
+        for group in await self.find_by_pks(request, pks):
+            try:
+                await delete_group_by_admin(
+                    request.state.session, request.state.staff_user, group
+                )
+            except ProtectedGroupError as e:
+                raise ActionFailed(f"Group {group.name} can't be deleted") from e
+            except GroupNotEmptyError as e:
+                raise ActionFailed(
+                    f"Group {group.name} has users: move them to another group first"
+                ) from e
+        return len(pks)

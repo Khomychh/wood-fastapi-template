@@ -5,6 +5,7 @@ from starlette_admin import StringField
 from starlette_admin.contrib.sqla import ModelView
 
 from wood.audit.models import AuditLogModel
+from wood.auth.permissions import Permission, has_permission
 
 
 class ActorField(StringField):
@@ -37,6 +38,9 @@ class AuditLogView(ModelView):
             display_name="Audit log",
             key="audit",
         )
+
+    def is_accessible(self, request: Request) -> bool:
+        return has_permission(request.state.staff_user, Permission.AUDIT_VIEW)
 
     def can_create(self, request: Request) -> bool:
         return False

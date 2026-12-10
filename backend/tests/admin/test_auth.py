@@ -6,7 +6,7 @@ from sqlalchemy import delete, update
 from tests.helpers import admin_login, enable_mfa, make_admin, totp_code
 from wood.auth.models import MfaModel
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 
 async def is_logged_in(client) -> bool:
@@ -17,8 +17,8 @@ async def is_logged_in(client) -> bool:
 @pytest.mark.parametrize(
     ("superuser", "group"),
     [
-        pytest.param(True, UserGroupEnum.USER, id="superuser"),
-        pytest.param(False, UserGroupEnum.ADMIN, id="admin-group"),
+        pytest.param(True, "user", id="superuser"),
+        pytest.param(False, "admin", id="admin-group"),
     ],
 )
 async def test_admin_with_mfa_logs_in(session, admin_client, superuser, group):
@@ -75,8 +75,10 @@ async def test_wrong_code_rejected(session, admin_client):
     assert not await is_logged_in(admin_client)
 
 
-async def test_moderator_rejected(session, admin_client):
-    user = await make_admin(session, superuser=False, group=UserGroupEnum.MODERATOR)
+@pytest.mark.parametrize("group", ["moderator", "no_admin"])
+async def test_group_without_admin_access_rejected(session, admin_client, group):
+    """no_admin має право users.view, але без admin.access в адмінку не входить"""
+    user = await make_admin(session, superuser=False, group=group)
     secret = await enable_mfa(session, user)
 
     r = await admin_login(admin_client, totp_code(secret))

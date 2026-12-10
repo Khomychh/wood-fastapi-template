@@ -1,9 +1,13 @@
+import re
+
 import pytest
 from sqlalchemy import select, update
 
 from tests.helpers import (
+    GROUPS,
     PASSWORD,
     admin_login,
+    count,
     enable_mfa,
     make_admin,
     make_user,
@@ -16,7 +20,7 @@ from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
 from wood.auth.service import accept_invite, invite_user_by_admin, issue_tokens
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserGroupModel, UserModel
 
 PLAYER_EMAIL = "player@example.com"
 INVITED = "invited@example.com"
@@ -108,7 +112,7 @@ async def test_change_group(session, admin_client, logged_in):
 
     assert r.status_code == 200
     await session.refresh(player)
-    assert player.group.name == UserGroupEnum.MODERATOR
+    assert player.group.name == "moderator"
 
 
 async def test_reset_mfa_sends_email(session, admin_client, logged_in, email_sender):
@@ -123,7 +127,7 @@ async def test_reset_mfa_sends_email(session, admin_client, logged_in, email_sen
 
 
 async def test_group_admin_cannot_touch_owner(session, admin_client):
-    admin = await make_admin(session, superuser=False, group=UserGroupEnum.ADMIN)
+    admin = await make_admin(session, superuser=False, group="admin")
     await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
     owner = await make_user(session, email="owner@example.com")
     owner.is_superuser = True
@@ -144,7 +148,7 @@ async def test_invite_sends_email(session, admin_client, logged_in, email_sender
     assert r.status_code == 200
     user = await find_user(session, INVITED)
     assert user is not None
-    assert user.group.name == UserGroupEnum.MODERATOR
+    assert user.group.name == "moderator"
     [email] = email_sender.sent
     assert email.to == INVITED
     assert "/accept-invite?token=" in email.body
@@ -198,7 +202,7 @@ async def test_invite_existing_email(session, admin_client, logged_in, email_sen
 
 
 async def test_group_admin_cannot_invite_admin(session, admin_client, email_sender):
-    admin = await make_admin(session, superuser=False, group=UserGroupEnum.ADMIN)
+    admin = await make_admin(session, superuser=False, group="admin")
     await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
 
     r = await run_batch_action(
@@ -213,9 +217,7 @@ async def test_group_admin_cannot_invite_admin(session, admin_client, email_send
 async def test_resend_invite_sends_new_link(
     session, admin_client, logged_in, email_sender
 ):
-    user, first = await invite_user_by_admin(
-        session, logged_in, INVITED, UserGroupEnum.USER
-    )
+    user, first = await invite_user_by_admin(session, logged_in, INVITED, "user")
 
     r = await run_action(admin_client, user, "resend_invite")
 
@@ -239,9 +241,7 @@ async def test_resend_invite_sends_new_link(
 async def test_resend_invite_rejected(
     session, admin_client, logged_in, email_sender, values
 ):
-    user, _ = await invite_user_by_admin(
-        session, logged_in, INVITED, UserGroupEnum.USER
-    )
+    user, _ = await invite_user_by_admin(session, logged_in, INVITED, "user")
     await session.execute(
         update(UserModel).where(UserModel.id == user.id).values(**values)
     )
@@ -261,3 +261,181 @@ async def test_action_audited_with_logged_in_admin(session, admin_client, logged
     entry = (await session.scalars(select(AuditLogModel))).one()
     assert entry.actor_id == logged_in.id
     assert entry.target_id == str(player.id)
+
+
+async def test_view_only_staff_sees_users_but_cannot_change(session, admin_client):
+    """Група viewer має лише users.view: список бачить, дій і запрошень — ні"""
+    viewer = await make_admin(session, superuser=False, group="viewer")
+    await admin_login(admin_client, totp_code(await enable_mfa(session, viewer)))
+    player = await make_user(session, email=PLAYER_EMAIL)
+
+    assert (await admin_client.get("/admin/users/list")).status_code == 200
+    assert (await run_action(admin_client, player, "deactivate")).status_code == 400
+    r = await run_batch_action(
+        admin_client, "invite", {"email": INVITED, "group": "user"}
+    )
+    assert r.status_code == 400
+
+    await session.refresh(player)
+    assert player.is_active is True
+    assert await find_user(session, INVITED) is None
+
+
+async def test_section_without_permission_closed(session, admin_client):
+    viewer = await make_admin(session, superuser=False, group="viewer")
+    await admin_login(admin_client, totp_code(await enable_mfa(session, viewer)))
+
+    r = await admin_client.get("/admin/audit/list")
+
+    assert r.status_code == 403
+
+
+# Розділ «Groups»
+
+
+async def submit_form(client, path: str, data: dict):
+    """Звичайна форма адмінки: CSRF-токен зі сторінки форми"""
+    page = await client.get(path)
+    csrf = re.search(r'name="csrftoken" value="([^"]+)"', page.text)
+    assert csrf is not None
+    return await client.post(path, data={**data, "csrftoken": csrf.group(1)})
+
+
+async def get_group(session, name: str) -> UserGroupModel | None:
+    return await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == name)
+    )
+
+
+async def test_create_group(session, admin_client, logged_in):
+    r = await submit_form(
+        admin_client,
+        "/admin/groups/create",
+        {"name": " Secretary", "permissions": ["admin.access", "audit.view"]},
+    )
+
+    assert r.status_code == 303
+    group = await get_group(session, "secretary")
+    assert group is not None
+    assert group.permissions == ["admin.access", "audit.view"]
+    assert "secretary" in (await admin_client.get("/admin/groups/list")).text
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["moderator", "секретар", "with space"],
+    ids=["exists", "cyrillic", "space"],
+)
+async def test_create_group_invalid_name(session, admin_client, logged_in, name):
+    r = await submit_form(
+        admin_client, "/admin/groups/create", {"name": name, "permissions": []}
+    )
+
+    assert r.status_code == 422
+    assert await count(session, UserGroupModel) == len(GROUPS)
+
+
+async def test_edit_group_permissions(session, admin_client, logged_in):
+    group = await get_group(session, "moderator")
+    assert group is not None
+
+    r = await submit_form(
+        admin_client,
+        f"/admin/groups/edit?pk={group.id}",
+        {"name": "moderator", "permissions": ["users.view"]},
+    )
+
+    assert r.status_code == 303
+    await session.refresh(group)
+    assert group.name == "moderator"
+    assert group.permissions == ["users.view"]
+
+
+async def test_default_group_permissions_rejected(session, admin_client, logged_in):
+    group = await get_group(session, "user")
+    assert group is not None
+
+    r = await submit_form(
+        admin_client,
+        f"/admin/groups/edit?pk={group.id}",
+        {"name": "user", "permissions": ["users.view"]},
+    )
+
+    assert r.status_code == 422
+    await session.refresh(group)
+    assert group.permissions == []
+
+
+async def test_groups_only_for_owner(session, admin_client):
+    """Адмін з усіма правами групами однаково не керує"""
+    admin = await make_admin(session, superuser=False, group="admin")
+    await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
+
+    assert (await admin_client.get("/admin/groups/list")).status_code == 403
+
+
+async def test_rename_group(session, admin_client, logged_in):
+    group = await get_group(session, "moderator")
+    assert group is not None
+
+    r = await submit_form(
+        admin_client,
+        f"/admin/groups/edit?pk={group.id}",
+        {"name": "helper", "permissions": []},
+    )
+
+    assert r.status_code == 303
+    await session.refresh(group)
+    assert group.name == "helper"
+
+
+async def test_rename_to_existing_name_shows_error(session, admin_client, logged_in):
+    group = await get_group(session, "moderator")
+    assert group is not None
+
+    r = await submit_form(
+        admin_client,
+        f"/admin/groups/edit?pk={group.id}",
+        {"name": "viewer", "permissions": []},
+    )
+
+    assert r.status_code == 422
+    await session.refresh(group)
+    assert group.name == "moderator"
+
+
+async def run_group_delete(client, group: UserGroupModel):
+    return await client.post(
+        "/admin/_api/groups/row-action",
+        params={"name": "delete", "pk": group.id},
+        headers={"X-CSRFToken": client.cookies["starlette_admin_csrftoken"]},
+    )
+
+
+async def test_delete_empty_group(session, admin_client, logged_in):
+    group = await get_group(session, "moderator")
+    assert group is not None
+
+    r = await run_group_delete(admin_client, group)
+
+    assert r.status_code == 200
+    assert await get_group(session, "moderator") is None
+
+
+async def test_group_with_users_not_deleted(session, admin_client, logged_in):
+    group = await get_group(session, "moderator")
+    assert group is not None
+    await make_user_in(session, "moderator")
+
+    r = await run_group_delete(admin_client, group)
+
+    assert r.status_code == 400
+    assert await get_group(session, "moderator") is not None
+
+
+async def make_user_in(session, group: str) -> UserModel:
+    """Звичайний користувач у групі group"""
+    user = await make_user(session, email=PLAYER_EMAIL)
+    user.group = await get_group(session, group)
+    await session.commit()
+    return user

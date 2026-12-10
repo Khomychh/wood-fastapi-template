@@ -11,8 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.audit.service import add_audit_entry
 from wood.auth.exceptions import (
+    DefaultGroupPermissionsError,
     EmailAlreadyVerifiedError,
     EmailNotVerifiedError,
+    GroupAlreadyExistsError,
+    GroupNotEmptyError,
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailTokenError,
@@ -23,7 +26,9 @@ from wood.auth.exceptions import (
     MfaSetupRequiredError,
     PasswordNotSetError,
     PermissionDeniedError,
+    ProtectedGroupError,
     RegistrationClosedError,
+    UnknownGroupError,
     UserAlreadyExistsError,
 )
 from wood.auth.mfa import (
@@ -51,6 +56,7 @@ from wood.auth.passwords import (
     verify_dummy_password,
     verify_password,
 )
+from wood.auth.permissions import Permission, has_permission
 from wood.auth.schemas import MfaChallenge, MfaSetupResponse, TokenPair, UserCreate
 from wood.auth.tokens import (
     InvalidTokenError,
@@ -63,17 +69,20 @@ from wood.auth.tokens import (
 from wood.core.config import settings
 from wood.core.email import EmailSender, render_email
 from wood.core.rate_limit import check_rate_limit
-from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
+from wood.users.models import ADMIN_GROUP, DEFAULT_GROUP, UserGroupModel, UserModel
 from wood.users.schemas import normalize_email
 
 logger = logging.getLogger(__name__)
+
+# На ці групи спирається код, тож їх не перейменувати й не видалити
+PROTECTED_GROUPS = (DEFAULT_GROUP, ADMIN_GROUP)
 
 
 async def register_user(session: AsyncSession, data: UserCreate) -> UserModel:
     if not settings.REGISTRATION_OPEN:
         raise RegistrationClosedError
 
-    user = await _create_user(session, data, UserGroupEnum.USER)
+    user = await _create_user(session, data, DEFAULT_GROUP)
     logger.info("User registered", extra={"user_id": user.id})
     return user
 
@@ -84,10 +93,16 @@ async def create_superuser(session: AsyncSession, data: UserCreate) -> UserModel
     Email підтверджено одразу: його вводить той, хто має доступ до сервера
     """
     user = await _create_user(
-        session, data, UserGroupEnum.ADMIN, is_superuser=True, is_verified=True
+        session, data, ADMIN_GROUP, is_superuser=True, is_verified=True
     )
     logger.info("Superuser created", extra={"user_id": user.id})
     return user
+
+
+async def get_assignable_groups(session: AsyncSession, admin: UserModel) -> list[str]:
+    """Групи, які адмін може дати. Групи персоналу — лише власник"""
+    groups = await session.scalars(select(UserGroupModel).order_by(UserGroupModel.id))
+    return [g.name for g in groups if admin.is_superuser or not _is_staff_group(g)]
 
 
 async def change_password(
@@ -184,7 +199,8 @@ async def verify_mfa_login(session: AsyncSession, user_id: int, code: str) -> To
 
 
 def has_admin_access(user: UserModel) -> bool:
-    return user.is_superuser or user.group.name == UserGroupEnum.ADMIN
+    """Персонал: власник або група з правом входу в адмінку"""
+    return has_permission(user, Permission.ADMIN_ACCESS)
 
 
 async def login_admin(
@@ -227,10 +243,10 @@ async def get_admin_user(session: AsyncSession, user_id: int) -> UserModel | Non
 def can_manage_user(admin: UserModel, user: UserModel) -> bool:
     """Чи може адмін змінювати цього користувача в адмінці.
 
-    Власника системи — ні: ним керує лише CLI. Інших адмінів — лише власник.
-    Звідси ж випливає, що себе змінити не можна
+    Потрібне право users.edit. Власника системи — ні: ним керує лише CLI.
+    Інший персонал — лише власник. Звідси ж випливає, що себе змінити не можна
     """
-    if user.is_superuser:
+    if user.is_superuser or not has_permission(admin, Permission.USERS_EDIT):
         return False
     return admin.is_superuser or not has_admin_access(user)
 
@@ -274,16 +290,14 @@ async def revoke_sessions_by_admin(
 
 
 async def change_group_by_admin(
-    session: AsyncSession, admin: UserModel, user: UserModel, group: UserGroupEnum
+    session: AsyncSession, admin: UserModel, user: UserModel, group: str
 ) -> None:
-    """Групу admin призначає лише власник системи: це доступ до адмінки"""
+    """Групу персоналу (з admin.access) призначає лише власник системи"""
     _check_can_manage(admin, user)
-    if group == UserGroupEnum.ADMIN and not admin.is_superuser:
-        raise PermissionDeniedError
+    new_group = await _get_assignable_group(session, admin, group)
 
     old_group = user.group.name
-    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
-    user.group = (await session.scalars(stmt)).one()
+    user.group = new_group
     _audit_user_action(
         session,
         admin,
@@ -301,6 +315,101 @@ async def change_group_by_admin(
             "old_group": old_group,
             "new_group": group,
         },
+    )
+
+
+async def create_group_by_admin(
+    session: AsyncSession, admin: UserModel, name: str, permissions: list[Permission]
+) -> UserGroupModel:
+    """Нова група: персонал (секретар, менеджер) або звичайні користувачі"""
+    _check_can_manage_groups(admin, name, permissions)
+    group = UserGroupModel(name=name, permissions=[p.value for p in permissions])
+    try:
+        # Точка збереження: при помилці відкочується лише вона, а не вся сесія.
+        # Інакше адмінка не змогла б показати форму з помилкою. Flush на виході
+        # з блоку дає group.id для журналу
+        async with session.begin_nested():
+            session.add(group)
+    except IntegrityError as e:
+        raise GroupAlreadyExistsError(name) from e
+
+    _audit_group_action(
+        session, admin, "group.create", group, permissions=group.permissions
+    )
+    await session.commit()
+    logger.warning(
+        "Group created by admin", extra={"group_id": group.id, "admin_id": admin.id}
+    )
+    return group
+
+
+async def change_group_permissions_by_admin(
+    session: AsyncSession,
+    admin: UserModel,
+    group: UserGroupModel,
+    permissions: list[Permission],
+) -> None:
+    """Нові права діють одразу: адмінка й API перевіряють їх у БД на кожен запит"""
+    _check_can_manage_groups(admin, group.name, permissions)
+    old_permissions = list(group.permissions)
+    group.permissions = [p.value for p in permissions]
+    _audit_group_action(
+        session,
+        admin,
+        "group.change_permissions",
+        group,
+        old_permissions=old_permissions,
+        new_permissions=group.permissions,
+    )
+    await session.commit()
+    logger.warning(
+        "Group permissions changed by admin",
+        extra={"group_id": group.id, "admin_id": admin.id},
+    )
+
+
+async def rename_group_by_admin(
+    session: AsyncSession, admin: UserModel, group: UserGroupModel, name: str
+) -> None:
+    """Люди прив'язані до групи через id, тож перейменування їх не зачіпає"""
+    _check_owner(admin)
+    if group.name in PROTECTED_GROUPS:
+        raise ProtectedGroupError
+
+    old_name = group.name
+    try:
+        # Точка збереження, як у create_group_by_admin: форма з помилкою має показатися
+        async with session.begin_nested():
+            group.name = name
+    except IntegrityError as e:
+        raise GroupAlreadyExistsError(name) from e
+
+    _audit_group_action(session, admin, "group.rename", group, old_name=old_name)
+    await session.commit()
+    logger.warning(
+        "Group renamed by admin", extra={"group_id": group.id, "admin_id": admin.id}
+    )
+
+
+async def delete_group_by_admin(
+    session: AsyncSession, admin: UserModel, group: UserGroupModel
+) -> None:
+    """Лише порожню групу: людей спершу переводять в іншу"""
+    _check_owner(admin)
+    if group.name in PROTECTED_GROUPS:
+        raise ProtectedGroupError
+    has_users = await session.scalar(
+        select(select(UserModel.id).where(UserModel.group_id == group.id).exists())
+    )
+    if has_users:
+        raise GroupNotEmptyError
+
+    # Запис лишиться й після видалення: target_id не має зовнішнього ключа
+    _audit_group_action(session, admin, "group.delete", group)
+    await session.delete(group)
+    await session.commit()
+    logger.warning(
+        "Group deleted by admin", extra={"group_id": group.id, "admin_id": admin.id}
     )
 
 
@@ -354,10 +463,7 @@ async def get_or_create_oauth_user(
                 _log_login_failed(info.provider, "registration_closed")
                 raise RegistrationClosedError
 
-            stmt = select(UserGroupModel).where(
-                UserGroupModel.name == UserGroupEnum.USER
-            )
-            user_group = (await session.scalars(stmt)).one()
+            user_group = await _get_group(session, DEFAULT_GROUP)
             user = UserModel(
                 email=email, hashed_password=None, is_verified=True, group=user_group
             )
@@ -586,18 +692,16 @@ def is_invite_pending(user: UserModel) -> bool:
 
 
 async def invite_user_by_admin(
-    session: AsyncSession, admin: UserModel, email: str, group: UserGroupEnum
+    session: AsyncSession, admin: UserModel, email: str, group: str
 ) -> tuple[UserModel, str]:
     """Створює акаунт без пароля й токен запрошення. Повертає користувача і сам токен
 
     Не залежить від REGISTRATION_OPEN: запрошує адмін, а не відвідувач.
-    Групу admin, як і в change_group_by_admin, дає лише власник системи
+    Групу персоналу, як і в change_group_by_admin, дає лише власник системи
     """
-    if group == UserGroupEnum.ADMIN and not admin.is_superuser:
+    if not has_permission(admin, Permission.USERS_EDIT):
         raise PermissionDeniedError
-
-    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
-    user_group = (await session.scalars(stmt)).one()
+    user_group = await _get_assignable_group(session, admin, group)
     user = UserModel(
         email=normalize_email(email), hashed_password=None, group=user_group
     )
@@ -817,14 +921,13 @@ def _log_login_failed(method: str, reason: str, user_id: int | None = None) -> N
 async def _create_user(
     session: AsyncSession,
     data: UserCreate,
-    group: UserGroupEnum,
+    group: str,
     *,
     is_superuser: bool = False,
     is_verified: bool = False,
 ) -> UserModel:
     hashed = await asyncio.to_thread(hash_password, data.password)
-    stmt = select(UserGroupModel).where(UserGroupModel.name == group)
-    user_group = (await session.scalars(stmt)).one()
+    user_group = await _get_group(session, group)
 
     user = UserModel(
         email=data.email,
@@ -1009,3 +1112,53 @@ def _audit_user_action(
 def _check_can_manage(admin: UserModel, user: UserModel) -> None:
     if not can_manage_user(admin, user):
         raise PermissionDeniedError
+
+
+async def _get_group(session: AsyncSession, name: str) -> UserGroupModel:
+    group = await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == name)
+    )
+    if group is None:
+        raise UnknownGroupError(name)
+    return group
+
+
+def _is_staff_group(group: UserGroupModel) -> bool:
+    return Permission.ADMIN_ACCESS in group.permissions
+
+
+async def _get_assignable_group(
+    session: AsyncSession, admin: UserModel, name: str
+) -> UserGroupModel:
+    """Група, яку адмін може дати. Групу персоналу — лише власник: це вхід в адмінку"""
+    group = await _get_group(session, name)
+    if _is_staff_group(group) and not admin.is_superuser:
+        raise PermissionDeniedError
+    return group
+
+
+def _check_owner(admin: UserModel) -> None:
+    """Групами керує лише власник: права групи — це доступ до адмінки й API"""
+    if not admin.is_superuser:
+        raise PermissionDeniedError
+
+
+def _check_can_manage_groups(
+    admin: UserModel, name: str, permissions: list[Permission]
+) -> None:
+    _check_owner(admin)
+    if name == DEFAULT_GROUP and permissions:
+        raise DefaultGroupPermissionsError
+
+
+def _audit_group_action(
+    session: AsyncSession, admin: UserModel, action: str, group: UserGroupModel, **data
+) -> None:
+    add_audit_entry(
+        session,
+        action,
+        actor_id=admin.id,
+        target_type="group",
+        target_id=group.id,
+        data={"name": group.name, **data},
+    )

@@ -14,7 +14,15 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from tests.helpers import EMAIL, PASSWORD, FakeEmailSender, bearer, login, totp_code
+from tests.helpers import (
+    EMAIL,
+    GROUPS,
+    PASSWORD,
+    FakeEmailSender,
+    bearer,
+    login,
+    totp_code,
+)
 from wood.admin.app import create_admin
 from wood.core.config import settings
 from wood.core.db import Base, get_session
@@ -22,13 +30,11 @@ from wood.core.email import get_email_sender
 from wood.core.rate_limit import storage as rate_limit_storage
 from wood.main import app
 from wood.models import UserGroupModel
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 _main_url = make_url(settings.DATABASE_URL)
 TEST_DATABASE_URL = _main_url.set(database=f"{_main_url.database}_test")
 assert TEST_DATABASE_URL.database.endswith("_test")
-
-SEEDED = {"user_groups"}
 
 
 def pytest_configure(config):
@@ -52,7 +58,6 @@ async def engine() -> AsyncIterator[AsyncEngine]:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
-        await conn.execute(insert(UserGroupModel), [{"name": g} for g in UserGroupEnum])
     yield engine
 
     async with engine.begin() as conn:
@@ -62,11 +67,12 @@ async def engine() -> AsyncIterator[AsyncEngine]:
 
 @pytest_asyncio.fixture
 async def session_factory(engine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    # Групи кожен тест отримує свіжі: тести створюють групи й міняють їм права
+    async with engine.begin() as conn:
+        await conn.execute(insert(UserGroupModel), GROUPS)
     yield async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
-        tables = ", ".join(
-            t.name for t in Base.metadata.tables.values() if t.name not in SEEDED
-        )
+        tables = ", ".join(t.name for t in Base.metadata.tables.values())
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
