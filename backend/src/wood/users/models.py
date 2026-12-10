@@ -75,7 +75,7 @@ class UserProfileModel(Base):
     last_name: Mapped[str | None] = mapped_column(String(100))
 
     phone: Mapped[str | None] = mapped_column(String(20))
-    avatar: Mapped[str | None] = mapped_column(String(255))
+    avatar_key: Mapped[str | None] = mapped_column(String(255))
     gender: Mapped[GenderEnum | None] = mapped_column(
         Enum(
             GenderEnum,

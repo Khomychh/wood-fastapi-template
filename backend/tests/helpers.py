@@ -11,12 +11,14 @@ import pyotp
 from httpx import Response
 from sqlalchemy import func, select
 
+from wood.audit.models import AuditLogModel
 from wood.auth.mfa import encrypt_secret, generate_secret
 from wood.auth.models import MfaModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
 from wood.auth.tokens import ALGORITHM, TokenType
 from wood.core.config import settings
 from wood.users.models import DEFAULT_GROUP, UserGroupModel, UserModel
+from wood.users.service import change_group_by_admin
 
 EMAIL = "login@example.com"
 PASSWORD = "quiet maple river"
@@ -203,3 +205,23 @@ async def admin_login(client, code: str = "", password: str = PASSWORD) -> Respo
             "csrftoken": csrf.group(1),
         },
     )
+
+
+async def make_owner(session) -> UserModel:
+    owner = await make_user(session, email="owner@example.com")
+    owner.is_superuser = True
+    await session.commit()
+    return owner
+
+
+async def make_group_admin(session) -> UserModel:
+    admin = await make_user(session, email="admin@example.com")
+    await change_group_by_admin(session, await make_owner(session), admin, "admin")
+    return admin
+
+
+async def get_audit(session_factory) -> list[AuditLogModel]:
+    """Записи з окремої сесії: видно лише закомічене, як і в справжньому запиті"""
+    async with session_factory() as session:
+        stmt = select(AuditLogModel).order_by(AuditLogModel.id)
+        return list(await session.scalars(stmt))

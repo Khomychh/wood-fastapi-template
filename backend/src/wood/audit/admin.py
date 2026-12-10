@@ -5,7 +5,7 @@ from starlette_admin import StringField
 from starlette_admin.contrib.sqla import ModelView
 
 from wood.audit.models import AuditLogModel
-from wood.auth.permissions import Permission, has_permission
+from wood.users.permissions import Permission, has_permission
 
 
 class ActorField(StringField):

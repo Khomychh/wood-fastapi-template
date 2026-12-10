@@ -41,7 +41,7 @@ cp .env.example .env
 задається один раз: після першого запуску Postgres зберігає його в томі й нове значення
 в `.env` уже не підхопить. Закрий файл від інших користувачів сервера: `chmod 600 .env`.
 
-**Збережи копію `.env` поза сервером** (менеджер паролів). Без неї бекапи БД відновлять
+**Збережи копію `.env` поза сервером** (менеджер паролів). Без неї бекапи відновлять
 не все: секрети MFA в БД зашифровані `MFA_ENCRYPTION_KEY`, і з новим ключем жоден
 користувач з MFA не зможе увійти. `SECRET_KEY` теж краще зберегти: новий ключ лише
 розлогінить усіх, але це зайва незручність.
@@ -82,7 +82,7 @@ curl -s https://$DOMAIN/api/auth/mfa/confirm -H "Authorization: Bearer $TOKEN" \
 ```
 ./update.sh
 ```
-Скрипт робить бекап БД, `git pull`, збирає новий образ, застосовує міграції і лише потім
+Скрипт робить бекап (БД і файли), `git pull`, збирає новий образ, застосовує міграції і лише потім
 перезапускає застосунок. Якщо міграція впала, деплой зупиняється з помилкою, а стара версія
 працює далі; помилку видно у виводі скрипта (у CI — у логах задачі `deploy`). Postgres
 відкочує зміни схеми з невдалої міграції сам. Код на сервері не правиться: інакше
@@ -133,8 +133,9 @@ docker compose run --rm migrate alembic downgrade -1
      що на сервері показує `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`:
      так CI не підключиться до підмінного сервера.
 
-## Бекапи БД
-`./backup.sh` робить стиснений дамп у `deploy/backups/` і видаляє копії, старші
+## Бекапи
+`./backup.sh` робить стиснений дамп БД і архів завантажених файлів (том `storage`: аватари
+тощо) у `deploy/backups/` з однаковою датою в назві й видаляє копії, старші
 за 14 днів (`KEEP_DAYS`). Щоденний запуск о 3:00 через `crontab -e`:
 ```
 0 3 * * * /home/<user>/app/deploy/backup.sh >> /home/<user>/app/deploy/backups/backup.log 2>&1
@@ -142,12 +143,14 @@ docker compose run --rm migrate alembic downgrade -1
 Копії на тому ж сервері не рятують, якщо зникне сам сервер: регулярно забирай їх кудись
 ще (інший сервер, об'єктне сховище, хоча б `scp` на свій комп'ютер).
 
-Відновлення з копії (застосунок на цей час зупиняється, поточні дані замінюються):
+Відновлення з копії (поточні дані замінюються). БД і файли відновлюй з копій з однаковою датою:
 ```
+docker compose exec -T api sh -c 'rm -rf /app/storage/* && tar -xf - -C /app' < backups/<дата>-storage.tar
 docker compose stop api
-docker compose exec -T db pg_restore -U wood -d wood --clean --if-exists --no-owner < backups/<файл>.dump
+docker compose exec -T db pg_restore -U wood -d wood --clean --if-exists --no-owner < backups/<дата>.dump
 docker compose start api
 ```
+Файли відновлюються першими: для цього застосунок має працювати.
 Відновлення варто колись перевірити заздалегідь: бекап, з якого не вийшло відновитися, — не бекап.
 
 На новому сервері (старий зник): підготуй сервер і клонуй репозиторій як для першого
@@ -157,6 +160,7 @@ docker compose start api
 docker compose up -d --wait db
 docker compose exec -T db pg_restore -U wood -d wood --no-owner < <файл>.dump
 docker compose up -d --build
+docker compose exec -T api tar -xf - -C /app < <дата>-storage.tar
 ```
 `migrate` побачить, що схема вже актуальна, і нічого не змінить.
 

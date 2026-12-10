@@ -10,11 +10,11 @@ from wood.auth.exceptions import (
     InvalidCredentialsError,
     InvalidMfaCodeError,
     MfaRequiredError,
-    PermissionDeniedError,
 )
 from wood.auth.service import get_admin_user, login_admin
 from wood.core.config import settings
 from wood.core.rate_limit import RateLimitExceededError, check_rate_limit, client_ip
+from wood.users.exceptions import PermissionDeniedError
 from wood.users.schemas import normalize_email
 
 

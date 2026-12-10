@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal
 
 from cryptography.fernet import Fernet
@@ -58,6 +59,14 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: SecretStr | None = None
     SMTP_USE_TLS: bool = False  # TLS одразу, зазвичай порт 465
     SMTP_START_TLS: bool = False  # Перехід на TLS після з'єднання, зазвичай порт 587
+
+    STORAGE_DIR: Path = Path("storage")
+    MEDIA_URL: str = "/media/"
+
+    # Ліміти для завантажених картинок (core/images.py)
+    IMAGE_MAX_BYTES: int = 10 * 1024 * 1024
+    # Захист від "бомб стиснення": маленький файл, що розпаковується в гігабайти
+    IMAGE_MAX_PIXELS: int = 25_000_000
 
     @field_validator("MFA_ENCRYPTION_KEY")
     @classmethod

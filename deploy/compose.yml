@@ -55,6 +55,8 @@ services:
       # Застосунок доступний лише з мережі compose, тобто тільки через Caddy,
       # тож X-Forwarded-For можна вірити від будь-якої адреси в ній
       FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - storage:/app/storage
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -98,5 +100,6 @@ services:
 
 volumes:
   pgdata:
+  storage:
   caddy_data:
   caddy_config:

@@ -5,40 +5,25 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette_admin import BooleanField, EnumField, StringField
+from starlette_admin import BooleanField, EnumField, ImageField, StringField
 from starlette_admin.actions import ActionSelection, action, row_action
 from starlette_admin.contrib.sqla import ModelView
 from starlette_admin.exceptions import ActionFailed, FormValidationError
 
 from wood.auth.exceptions import (
-    DefaultGroupPermissionsError,
-    GroupAlreadyExistsError,
-    GroupNotEmptyError,
     InactiveUserError,
     InviteNotPendingError,
     MfaNotEnabledError,
-    PermissionDeniedError,
-    ProtectedGroupError,
-    UnknownGroupError,
     UserAlreadyExistsError,
 )
-from wood.auth.permissions import Permission, has_permission
-from wood.auth.schemas import GroupForm, InviteRequest
+from wood.auth.schemas import InviteRequest
 from wood.auth.service import (
-    PROTECTED_GROUPS,
     activate_user_by_admin,
-    can_manage_user,
-    change_group_by_admin,
-    change_group_permissions_by_admin,
-    create_group_by_admin,
     deactivate_user_by_admin,
-    delete_group_by_admin,
-    get_assignable_groups,
     get_linked_providers,
     get_mfa_enabled,
     invite_user_by_admin,
     is_invite_pending,
-    rename_group_by_admin,
     resend_invite_by_admin,
     reset_mfa_by_admin,
     revoke_sessions_by_admin,
@@ -46,7 +31,30 @@ from wood.auth.service import (
     send_mfa_reset_email,
 )
 from wood.core.email import EmailSender
+from wood.core.storage import get_file_storage, public_url
+from wood.users.exceptions import (
+    AvatarNotSetError,
+    DefaultGroupPermissionsError,
+    GroupAlreadyExistsError,
+    GroupNotEmptyError,
+    PermissionDeniedError,
+    ProtectedGroupError,
+    UnknownGroupError,
+)
 from wood.users.models import DEFAULT_GROUP, UserGroupModel, UserModel
+from wood.users.permissions import Permission, can_manage_user, has_permission
+from wood.users.schemas import GroupForm
+from wood.users.service import (
+    PROTECTED_GROUPS,
+    change_group_by_admin,
+    change_group_permissions_by_admin,
+    create_group_by_admin,
+    delete_group_by_admin,
+    get_assignable_groups,
+    get_avatar_key,
+    remove_avatar_by_admin,
+    rename_group_by_admin,
+)
 
 
 class GroupField(StringField):
@@ -57,6 +65,12 @@ class GroupField(StringField):
 class MfaField(BooleanField):
     async def parse_obj(self, request: Request, obj: UserModel) -> Any:
         return await get_mfa_enabled(request.state.session, obj.id)
+
+
+class AvatarField(ImageField):
+    async def parse_obj(self, request: Request, obj: UserModel) -> Any:
+        key = await get_avatar_key(request.state.session, obj.id)
+        return {"url": public_url(key), "filename": "avatar"} if key else None
 
 
 class OAuthField(StringField):
@@ -93,7 +107,7 @@ async def invite_form(request: Request) -> str:
 
 
 class UserView(ModelView):
-    """Користувачі: лише перегляд і дії через сервіси auth.
+    """Користувачі: лише перегляд і дії через сервіси auth і users.
 
     Ні форми створення (користувачі приходять через реєстрацію, OAuth, CLI чи запрошення),
     ні видалення (замість нього деактивація), ні форми редагування: кожна зміна йде
@@ -109,6 +123,7 @@ class UserView(ModelView):
         "is_superuser",
         MfaField("mfa", label="MFA", read_only=True, exclude_from_list=True),
         OAuthField("oauth", label="OAuth", read_only=True, exclude_from_list=True),
+        AvatarField("avatar", read_only=True, exclude_from_list=True),
         "last_login_at",
         "created_at",
     )
@@ -248,6 +263,18 @@ class UserView(ModelView):
             raise ActionFailed("Unknown group") from e
 
     @row_action(
+        name="remove_avatar",
+        text="Remove avatar",
+        confirmation="Remove this user's avatar?",
+        icon_class="fa fa-image",
+    )
+    async def remove_avatar_row_action(self, request: Request, pk: Any) -> None:
+        try:
+            await self._run(request, pk, remove_avatar_by_admin, get_file_storage())
+        except AvatarNotSetError as e:
+            raise ActionFailed("User has no avatar") from e
+
+    @row_action(
         name="reset_mfa",
         text="Reset MFA",
         confirmation="Only after you have confirmed this is the account owner. Reset MFA and end all sessions?",
@@ -292,14 +319,14 @@ def _parse_group_form(data: dict[str, Any]) -> GroupForm:
 class GroupView(ModelView):
     """Групи й їхні права. Бачить і змінює лише власник системи.
 
-    Звичайні форми бібліотеки, але зберігають і видаляють сервіси auth: там перевірка
+    Звичайні форми бібліотеки, але зберігають і видаляють сервіси users: там перевірка
     прав і запис у журнал. Групи user і admin не перейменовуються й не видаляються:
     на них спирається код. Видалити можна лише порожню групу
     """
 
     fields = (
         StringField("name", required=True),
-        # Галочки — усі права системи з auth/permissions.py
+        # Галочки — усі права системи з users/permissions.py
         EnumField("permissions", choices=[p.value for p in Permission], multiple=True),
     )
     fields_default_sort = ("id",)

@@ -10,14 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
-from wood.auth.permissions import Permission, has_permission
 from wood.auth.schemas import AccessToken, TokenPair
-from wood.auth.service import get_mfa_enabled, has_admin_access
+from wood.auth.service import get_mfa_enabled
 from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
 from wood.core.config import API_PREFIX, settings
 from wood.core.dependencies import SessionDep
 from wood.core.errors import ApiError
 from wood.users.models import UserModel
+from wood.users.permissions import Permission, has_admin_access, has_permission
 
 logger = logging.getLogger(__name__)
 
