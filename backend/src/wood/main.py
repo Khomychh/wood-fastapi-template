@@ -15,12 +15,18 @@ from wood.core.email import get_email_sender
 from wood.core.errors import http_exception_handler, validation_exception_handler
 from wood.core.logging import setup_logging
 from wood.core.rate_limit import RateLimitExceededError, rate_limit_exceeded_handler
+from wood.core.storage import PublicFiles
 from wood.users.router import router as users_router
+from wood.users.service import AVATARS_FOLDER
+
+AVATARS_DIR = settings.STORAGE_DIR / AVATARS_FOLDER
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     setup_logging()
+    # StaticFiles падає, якщо теки ще немає
+    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -67,6 +73,12 @@ api_router = APIRouter(prefix=API_PREFIX)
 api_router.include_router(auth_router)
 api_router.include_router(users_router)
 app.include_router(api_router)
+
+app.mount(
+    f"/media/{AVATARS_FOLDER}",
+    PublicFiles(directory=AVATARS_DIR, check_dir=False),
+    name="avatars",
+)
 
 
 if settings.ADMIN_ENABLED:

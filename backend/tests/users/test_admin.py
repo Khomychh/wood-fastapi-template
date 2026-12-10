@@ -20,7 +20,8 @@ from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
 from wood.auth.service import accept_invite, invite_user_by_admin, issue_tokens
 from wood.core.config import settings
-from wood.users.models import UserGroupModel, UserModel
+from wood.core.storage import LocalFileStorage, public_url
+from wood.users.models import UserGroupModel, UserModel, UserProfileModel
 
 PLAYER_EMAIL = "player@example.com"
 INVITED = "invited@example.com"
@@ -77,6 +78,17 @@ async def test_detail_shows_oauth_but_not_password_hash(
     assert player.hashed_password not in r.text
 
 
+async def test_detail_shows_avatar(session, admin_client, logged_in):
+    player = await make_user(session, email=PLAYER_EMAIL)
+    key = "avatars/abc.webp"
+    session.add(UserProfileModel(user_id=player.id, avatar_key=key))
+    await session.commit()
+
+    r = await admin_client.get("/admin/users/detail", params={"pk": player.id})
+
+    assert public_url(key) in r.text
+
+
 @pytest.mark.parametrize("path", ["/admin/users/create", "/admin/users/edit?pk=1"])
 async def test_no_create_or_edit(admin_client, logged_in, path):
     r = await admin_client.get(path)
@@ -113,6 +125,19 @@ async def test_change_group(session, admin_client, logged_in):
     assert r.status_code == 200
     await session.refresh(player)
     assert player.group.name == "moderator"
+
+
+async def test_remove_avatar(session, admin_client, logged_in, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STORAGE_DIR", tmp_path)
+    player = await make_user(session, email=PLAYER_EMAIL)
+    key = await LocalFileStorage(tmp_path).save("avatars", b"data", ".webp")
+    session.add(UserProfileModel(user_id=player.id, avatar_key=key))
+    await session.commit()
+
+    r = await run_action(admin_client, player, "remove_avatar")
+
+    assert r.status_code == 200
+    assert not (tmp_path / key).exists()
 
 
 async def test_reset_mfa_sends_email(session, admin_client, logged_in, email_sender):

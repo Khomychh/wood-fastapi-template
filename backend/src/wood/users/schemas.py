@@ -15,3 +15,11 @@ class UserRead(BaseModel):
     is_active: bool
     is_verified: bool
     created_at: datetime
+
+
+class UserMe(UserRead):
+    avatar_url: str | None = None
+
+
+class AvatarRead(BaseModel):
+    avatar_url: str

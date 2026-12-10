@@ -19,6 +19,13 @@
 
 	# API й адмінка — у застосунок. /docs і /health назовні не віддаються
 	handle /api/* {
+		# Більші запити відхиляються до застосунку. Трохи більше за IMAGE_MAX_BYTES
+		request_body {
+			max_size 12MB
+		}
+		reverse_proxy api:8000
+	}
+	handle /media/* {
 		reverse_proxy api:8000
 	}
 	handle /admin* {

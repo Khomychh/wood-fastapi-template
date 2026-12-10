@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Protocol
 
 from anyio import to_thread
+from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
 
 from wood.core.config import settings
 
@@ -57,3 +59,14 @@ class LocalFileStorage:
 
 def get_file_storage() -> FileStorage:
     return LocalFileStorage(settings.STORAGE_DIR)
+
+
+def public_url(key: str) -> str:
+    return f"{settings.MEDIA_URL}{key}"
+
+
+class PublicFiles(StaticFiles):
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response

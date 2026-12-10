@@ -24,7 +24,6 @@ from wood.auth.exceptions import (
     InvalidEmailTokenError,
     InviteNotPendingError,
     MfaNotEnabledError,
-    PermissionDeniedError,
     ProtectedGroupError,
     UnknownGroupError,
     UserAlreadyExistsError,
@@ -40,12 +39,10 @@ from wood.auth.models import (
 )
 from wood.auth.oauth.base import OAuthUserInfo
 from wood.auth.passwords import verify_password
-from wood.auth.permissions import Permission
 from wood.auth.schemas import UserCreate
 from wood.auth.service import (
     accept_invite,
     activate_user_by_admin,
-    can_manage_user,
     change_group_by_admin,
     change_group_permissions_by_admin,
     create_group_by_admin,
@@ -72,7 +69,9 @@ from wood.auth.service import (
 )
 from wood.auth.tokens import InvalidTokenError, TokenType, decode_token
 from wood.core.config import settings
+from wood.users.exceptions import PermissionDeniedError
 from wood.users.models import UserGroupModel, UserModel
+from wood.users.permissions import Permission
 
 PROVIDER = "google"
 
@@ -474,63 +473,6 @@ async def test_registered_user_is_not_superuser(session):
 # Адмін керує користувачами
 
 
-ADMIN_PERMISSIONS = ["admin.access", "users.view", "users.edit", "audit.view"]
-
-
-def staff(
-    user_id: int, permissions: list[str] | None = None, superuser: bool = False
-) -> UserModel:
-    """Користувач у пам'яті, у групі з цими правами"""
-    group = UserGroupModel(name="group", permissions=permissions or [])
-    return UserModel(id=user_id, is_superuser=superuser, group=group)
-
-
-@pytest.mark.parametrize(
-    ("admin", "user", "allowed"),
-    [
-        pytest.param(staff(1, ADMIN_PERMISSIONS), staff(2), True, id="admin-user"),
-        pytest.param(
-            staff(1, ["admin.access", "users.view"]),
-            staff(2),
-            False,
-            id="view-only-staff-user",
-        ),
-        pytest.param(
-            staff(1, ADMIN_PERMISSIONS),
-            staff(2, ["admin.access", "audit.view"]),
-            False,
-            id="admin-other-staff",
-        ),
-        pytest.param(
-            staff(1, superuser=True),
-            staff(2, ADMIN_PERMISSIONS),
-            True,
-            id="owner-admin",
-        ),
-        pytest.param(
-            staff(1, ADMIN_PERMISSIONS),
-            staff(2, superuser=True),
-            False,
-            id="admin-owner",
-        ),
-        pytest.param(
-            staff(1, superuser=True),
-            staff(2, superuser=True),
-            False,
-            id="owner-owner",
-        ),
-        pytest.param(
-            staff(1, ADMIN_PERMISSIONS),
-            staff(1, ADMIN_PERMISSIONS),
-            False,
-            id="self",
-        ),
-    ],
-)
-def test_can_manage_user(admin, user, allowed):
-    assert can_manage_user(admin, user) is allowed
-
-
 async def enable_owner_mfa(session, owner: UserModel) -> None:
     session.add(
         MfaModel(user_id=owner.id, secret_encrypted="x", enabled_at=datetime.now(UTC))
@@ -617,7 +559,13 @@ async def test_only_owner_grants_admin_group(session):
             session, admin, user, "user"
         ),
     ],
-    ids=["deactivate", "activate", "revoke", "reset_mfa", "change_group"],
+    ids=[
+        "deactivate",
+        "activate",
+        "revoke",
+        "reset_mfa",
+        "change_group",
+    ],
 )
 async def test_admin_cannot_manage_owner(session, action):
     admin = await make_group_admin(session)

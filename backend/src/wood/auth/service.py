@@ -25,7 +25,6 @@ from wood.auth.exceptions import (
     MfaRequiredError,
     MfaSetupRequiredError,
     PasswordNotSetError,
-    PermissionDeniedError,
     ProtectedGroupError,
     RegistrationClosedError,
     UnknownGroupError,
@@ -56,7 +55,6 @@ from wood.auth.passwords import (
     verify_dummy_password,
     verify_password,
 )
-from wood.auth.permissions import Permission, has_permission
 from wood.auth.schemas import MfaChallenge, MfaSetupResponse, TokenPair, UserCreate
 from wood.auth.tokens import (
     InvalidTokenError,
@@ -69,7 +67,14 @@ from wood.auth.tokens import (
 from wood.core.config import settings
 from wood.core.email import EmailSender, render_email
 from wood.core.rate_limit import check_rate_limit
+from wood.users.exceptions import PermissionDeniedError
 from wood.users.models import ADMIN_GROUP, DEFAULT_GROUP, UserGroupModel, UserModel
+from wood.users.permissions import (
+    Permission,
+    can_manage_user,
+    has_admin_access,
+    has_permission,
+)
 from wood.users.schemas import normalize_email
 
 logger = logging.getLogger(__name__)
@@ -198,11 +203,6 @@ async def verify_mfa_login(session: AsyncSession, user_id: int, code: str) -> To
     return await _complete_login(session, user, "mfa")
 
 
-def has_admin_access(user: UserModel) -> bool:
-    """Персонал: власник або група з правом входу в адмінку"""
-    return has_permission(user, Permission.ADMIN_ACCESS)
-
-
 async def login_admin(
     session: AsyncSession, email: str, password: str, code: str
 ) -> UserModel:
@@ -238,17 +238,6 @@ async def get_admin_user(session: AsyncSession, user_id: int) -> UserModel | Non
     if settings.STAFF_REQUIRE_MFA and not await get_mfa_enabled(session, user.id):
         return None
     return user
-
-
-def can_manage_user(admin: UserModel, user: UserModel) -> bool:
-    """Чи може адмін змінювати цього користувача в адмінці.
-
-    Потрібне право users.edit. Власника системи — ні: ним керує лише CLI.
-    Інший персонал — лише власник. Звідси ж випливає, що себе змінити не можна
-    """
-    if user.is_superuser or not has_permission(admin, Permission.USERS_EDIT):
-        return False
-    return admin.is_superuser or not has_admin_access(user)
 
 
 async def deactivate_user_by_admin(

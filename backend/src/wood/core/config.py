@@ -60,8 +60,8 @@ class Settings(BaseSettings):
     SMTP_USE_TLS: bool = False  # TLS одразу, зазвичай порт 465
     SMTP_START_TLS: bool = False  # Перехід на TLS після з'єднання, зазвичай порт 587
 
-    # Тека для завантажених файлів (аватари тощо). Відносний шлях - від теки запуску
     STORAGE_DIR: Path = Path("storage")
+    MEDIA_URL: str = "/media/"
 
     # Ліміти для завантажених картинок (core/images.py)
     IMAGE_MAX_BYTES: int = 10 * 1024 * 1024

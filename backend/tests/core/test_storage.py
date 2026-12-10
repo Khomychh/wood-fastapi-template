@@ -1,8 +1,11 @@
 import re
 
 import pytest
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.testclient import TestClient
 
-from wood.core.storage import LocalFileStorage
+from wood.core.storage import LocalFileStorage, PublicFiles
 
 
 @pytest.fixture
@@ -68,3 +71,14 @@ async def test_key_outside_root_is_rejected(storage, tmp_path, key):
         await storage.delete(key)
 
     assert outside.read_bytes() == b"secret"
+
+
+def test_public_files_are_cached_forever(tmp_path):
+    (tmp_path / "a.webp").write_bytes(b"data")
+    app = Starlette(routes=[Mount("/media", PublicFiles(directory=tmp_path))])
+
+    r = TestClient(app).get("/media/a.webp")
+
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/webp"
+    assert "immutable" in r.headers["cache-control"]

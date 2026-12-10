@@ -10,11 +10,11 @@ from wood.auth.dependencies import (
     require_recent_login,
 )
 from wood.auth.models import MfaModel
-from wood.auth.permissions import Permission
 from wood.auth.tokens import TokenClaims
 from wood.core.config import settings
 from wood.core.errors import ApiError
 from wood.users.models import UserGroupModel, UserModel
+from wood.users.permissions import Permission
 
 
 def user_with(*permissions: str, is_superuser: bool = False) -> UserModel:

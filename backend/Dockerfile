@@ -31,9 +31,9 @@ RUN groupadd --system app && useradd --system --gid app --no-create-home app
 
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
-# Міграції запускаються з цього ж образу: alembic upgrade head
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app migrations ./migrations
+RUN mkdir /app/storage && chown app:app /app/storage
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1

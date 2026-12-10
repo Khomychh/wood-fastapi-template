@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Response, UploadFile, status
 
 from wood.auth.dependencies import (
     CURRENT_USER_RESPONSES,
@@ -9,19 +9,62 @@ from wood.auth.dependencies import (
 from wood.auth.exceptions import InvalidCredentialsError, PasswordNotSetError
 from wood.auth.schemas import AccessToken, PasswordChangeRequest, TokenPair
 from wood.auth.service import change_password
-from wood.core.dependencies import SessionDep, rate_limit
+from wood.core.config import settings
+from wood.core.dependencies import FileStorageDep, SessionDep, rate_limit
 from wood.core.errors import ApiError
-from wood.users.schemas import UserRead
+from wood.core.images import InvalidImageError
+from wood.core.storage import public_url
+from wood.users.schemas import AvatarRead, UserMe
+from wood.users.service import delete_avatar, get_avatar_key, set_avatar
 
 router = APIRouter(prefix="/users", tags=["users"])
 
 
-@router.get("/me", response_model=UserRead, responses=CURRENT_USER_RESPONSES)
-async def read_me(user: CurrentUser):
-    return user
+@router.get("/me", response_model=UserMe, responses=CURRENT_USER_RESPONSES)
+async def read_me(user: CurrentUser, session: SessionDep) -> UserMe:
+    avatar_key = await get_avatar_key(session, user.id)
+    me = UserMe.model_validate(user)
+    me.avatar_url = public_url(avatar_key) if avatar_key else None
+    return me
 
 
-# noinspection PyTypeChecker
+@router.put(
+    "/me/avatar",
+    response_model=AvatarRead,
+    dependencies=[Depends(rate_limit("10/minute"))],
+    responses={
+        **CURRENT_USER_RESPONSES,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": "Not an allowed image or too large"
+        },
+    },
+)
+async def upload_avatar(
+    user: CurrentUser, session: SessionDep, storage: FileStorageDep, file: UploadFile
+) -> AvatarRead:
+    data = await file.read(settings.IMAGE_MAX_BYTES + 1)
+    try:
+        key = await set_avatar(session, storage, user, data)
+    except InvalidImageError as e:
+        raise ApiError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="invalid_image",
+            detail="File is not an allowed image or is too large",
+        ) from e
+    return AvatarRead(avatar_url=public_url(key))
+
+
+@router.delete(
+    "/me/avatar",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=CURRENT_USER_RESPONSES,
+)
+async def remove_avatar(
+    user: CurrentUser, session: SessionDep, storage: FileStorageDep
+) -> None:
+    await delete_avatar(session, storage, user)
+
+
 @router.post(
     "/me/password",
     response_model=TokenPair | AccessToken,
