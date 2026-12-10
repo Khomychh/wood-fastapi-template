@@ -21,7 +21,7 @@ from wood.auth.service import invite_user_by_admin
 from wood.auth.tokens import TokenType, decode_token
 from wood.core.config import settings
 from wood.main import app
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 URL = "/auth/oauth/google"
 GOOD_CODE = "good_code"
@@ -219,7 +219,7 @@ async def test_invited_user_accepts_via_oauth_with_registration_closed(
     invited_email = "invited@example.com"
     owner = await make_admin(session)
     invited, invite_token = await invite_user_by_admin(
-        session, owner, invited_email, UserGroupEnum.USER
+        session, owner, invited_email, "user"
     )
     fake_provider.info = OAuthUserInfo(
         provider="google", sub=SUB, email=invited_email, email_verified=True

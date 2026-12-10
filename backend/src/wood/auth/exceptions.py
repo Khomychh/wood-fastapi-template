@@ -52,3 +52,7 @@ class RegistrationClosedError(Exception):
 
 class InviteNotPendingError(Exception):
     """Запрошення вже прийняте: у користувача є пароль або підтверджений email"""
+
+
+class UnknownGroupError(Exception):
+    pass

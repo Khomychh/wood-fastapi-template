@@ -4,7 +4,6 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from wood.auth.mfa import normalize_code
 from wood.auth.passwords import validate_password_strength
-from wood.users.models import UserGroupEnum
 from wood.users.schemas import normalize_email
 
 
@@ -95,7 +94,7 @@ class InviteRequest(BaseModel):
     """Форма запрошення в адмінці"""
 
     email: EmailStr
-    group: UserGroupEnum
+    group: str = Field(min_length=1, max_length=50)
 
     @field_validator("email", mode="before")
     @classmethod

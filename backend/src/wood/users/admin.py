@@ -15,14 +15,17 @@ from wood.auth.exceptions import (
     InviteNotPendingError,
     MfaNotEnabledError,
     PermissionDeniedError,
+    UnknownGroupError,
     UserAlreadyExistsError,
 )
+from wood.auth.permissions import Permission, has_permission
 from wood.auth.schemas import InviteRequest
 from wood.auth.service import (
     activate_user_by_admin,
     can_manage_user,
     change_group_by_admin,
     deactivate_user_by_admin,
+    get_assignable_groups,
     get_linked_providers,
     get_mfa_enabled,
     invite_user_by_admin,
@@ -34,7 +37,7 @@ from wood.auth.service import (
     send_mfa_reset_email,
 )
 from wood.core.email import EmailSender
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import DEFAULT_GROUP, UserModel
 
 
 class GroupField(StringField):
@@ -53,33 +56,29 @@ class OAuthField(StringField):
         return ", ".join(providers) or "-"
 
 
-def _group_select(selected: str, groups: Iterable[UserGroupEnum]) -> str:
+def _group_select(selected: str, groups: Iterable[str]) -> str:
     options = "".join(
-        f'<option value="{g}"{" selected" if g == selected else ""}>{escape(g)}</option>'
+        f'<option value="{escape(g)}"{" selected" if g == selected else ""}>{escape(g)}</option>'
         for g in groups
     )
     return f'<select class="form-select" name="group">{options}</select>'
 
 
-def _assignable_groups(request: Request) -> list[UserGroupEnum]:
-    """Групи, які поточний адмін може дати. Групу admin дає лише власник:
-    іншим адмінам цей варіант однаково не спрацює, тож його не показуємо"""
-    return [
-        g
-        for g in UserGroupEnum
-        if g != UserGroupEnum.ADMIN or request.state.staff_user.is_superuser
-    ]
+async def group_form(request: Request, obj: UserModel) -> str:
+    groups = await get_assignable_groups(
+        request.state.session, request.state.staff_user
+    )
+    return f"<form>{_group_select(obj.group.name, groups)}</form>"
 
 
-def group_form(request: Request, obj: UserModel) -> str:
-    return f"<form>{_group_select(obj.group.name, _assignable_groups(request))}</form>"
-
-
-def invite_form(request: Request) -> str:
+async def invite_form(request: Request) -> str:
+    groups = await get_assignable_groups(
+        request.state.session, request.state.staff_user
+    )
     return (
         "<form>"
         '<input type="email" class="form-control mb-2" name="email" placeholder="Email" required>'
-        f"{_group_select(UserGroupEnum.USER, _assignable_groups(request))}"
+        f"{_group_select(DEFAULT_GROUP, groups)}"
         "</form>"
     )
 
@@ -115,6 +114,14 @@ class UserView(ModelView):
             UserModel, icon="fa fa-users", display_name="Users", key="users"
         )
         self.email_sender = email_sender
+
+    def is_accessible(self, request: Request) -> bool:
+        return has_permission(request.state.staff_user, Permission.USERS_VIEW)
+
+    async def is_action_allowed(self, request: Request, name: str) -> bool:
+        if name == "invite":
+            return has_permission(request.state.staff_user, Permission.USERS_EDIT)
+        return await super().is_action_allowed(request, name)
 
     def can_create(self, request: Request) -> bool:
         return False
@@ -189,6 +196,8 @@ class UserView(ModelView):
             )
         except PermissionDeniedError as e:
             raise ActionFailed("Not enough permissions") from e
+        except UnknownGroupError as e:
+            raise ActionFailed("Unknown group") from e
         except UserAlreadyExistsError as e:
             raise ActionFailed("User with this email already exists") from e
         await send_invite_email(self.email_sender, user.email, token)
@@ -223,12 +232,11 @@ class UserView(ModelView):
         icon_class="fa fa-user-tag",
     )
     async def change_group_row_action(self, request: Request, pk: Any) -> None:
-        value = (await request.form()).get("group")
+        group = str((await request.form()).get("group") or "")
         try:
-            group = UserGroupEnum(value)
-        except ValueError as e:
+            await self._run(request, pk, change_group_by_admin, group)
+        except UnknownGroupError as e:
             raise ActionFailed("Unknown group") from e
-        await self._run(request, pk, change_group_by_admin, group)
 
     @row_action(
         name="reset_mfa",

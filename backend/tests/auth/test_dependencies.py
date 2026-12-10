@@ -6,60 +6,57 @@ from sqlalchemy import select
 from tests.helpers import make_user
 from wood.auth.dependencies import (
     RECENT_LOGIN_MAX_AGE,
-    require_groups,
+    require_permission,
     require_recent_login,
 )
 from wood.auth.models import MfaModel
+from wood.auth.permissions import Permission
 from wood.auth.tokens import TokenClaims
 from wood.core.config import settings
 from wood.core.errors import ApiError
-from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
-
-ADMIN = UserGroupEnum.ADMIN
-MODERATOR = UserGroupEnum.MODERATOR
-USER = UserGroupEnum.USER
+from wood.users.models import UserGroupModel, UserModel
 
 
-def user_in(group: UserGroupEnum, *, is_superuser: bool = False) -> UserModel:
-    """Користувач у пам'яті, без db"""
+def user_with(*permissions: str, is_superuser: bool = False) -> UserModel:
+    """Користувач у пам'яті, без db, у групі з цими правами"""
     return UserModel(
-        group=UserGroupModel(name=group),
+        group=UserGroupModel(name="staff", permissions=list(permissions)),
         is_superuser=is_superuser,
     )
 
 
 @pytest.fixture
 def no_staff_mfa(monkeypatch):
-    """Перевіряємо лише групи: MFA для персоналу вимкнена, БД не потрібна"""
+    """Перевіряємо лише права: MFA для персоналу вимкнена, БД не потрібна"""
     monkeypatch.setattr(settings, "STAFF_REQUIRE_MFA", False)
 
 
-async def test_user_outside_groups_forbidden():
+@pytest.mark.parametrize(
+    "permissions",
+    [(), ("audit.view",)],
+    ids=["no-permissions", "other-permission"],
+)
+async def test_user_without_permission_forbidden(permissions):
     with pytest.raises(ApiError) as exc:
-        await require_groups(ADMIN)(user_in(USER), None)
+        await require_permission(Permission.USERS_VIEW)(user_with(*permissions), None)
     assert exc.value.status_code == 403
     assert exc.value.code == "permission_denied"
 
 
-async def test_user_in_group_allowed(no_staff_mfa):
-    user = user_in(ADMIN)
-    assert await require_groups(ADMIN)(user, None) is user
+async def test_user_with_permission_allowed(no_staff_mfa):
+    user = user_with("audit.view", "users.view")
+    assert await require_permission(Permission.USERS_VIEW)(user, None) is user
 
 
-async def test_any_of_listed_groups_allowed(no_staff_mfa):
-    user = user_in(MODERATOR)
-    assert await require_groups(ADMIN, MODERATOR)(user, None) is user
-
-
-async def test_superuser_allowed_without_group(no_staff_mfa):
-    user = user_in(USER, is_superuser=True)
-    assert await require_groups(ADMIN)(user, None) is user
+async def test_superuser_allowed_without_permissions(no_staff_mfa):
+    user = user_with(is_superuser=True)
+    assert await require_permission(Permission.USERS_VIEW)(user, None) is user
 
 
 async def make_admin(session, *, mfa: bool) -> UserModel:
     user = await make_user(session)
     user.group = await session.scalar(
-        select(UserGroupModel).where(UserGroupModel.name == ADMIN)
+        select(UserGroupModel).where(UserGroupModel.name == "admin")
     )
     if mfa:
         session.add(
@@ -74,14 +71,14 @@ async def make_admin(session, *, mfa: bool) -> UserModel:
 async def test_staff_without_mfa_forbidden(session):
     user = await make_admin(session, mfa=False)
     with pytest.raises(ApiError) as exc:
-        await require_groups(ADMIN)(user, session)
+        await require_permission(Permission.USERS_VIEW)(user, session)
     assert exc.value.status_code == 403
     assert exc.value.code == "mfa_required"
 
 
 async def test_staff_with_mfa_allowed(session):
     user = await make_admin(session, mfa=True)
-    assert await require_groups(ADMIN)(user, session) is user
+    assert await require_permission(Permission.USERS_VIEW)(user, session) is user
 
 
 async def test_superuser_without_mfa_forbidden(session):
@@ -89,7 +86,7 @@ async def test_superuser_without_mfa_forbidden(session):
     user.is_superuser = True
     await session.commit()
     with pytest.raises(ApiError) as exc:
-        await require_groups(ADMIN)(user, session)
+        await require_permission(Permission.USERS_VIEW)(user, session)
     assert exc.value.code == "mfa_required"
 
 
@@ -120,3 +117,14 @@ async def test_old_or_unknown_login_requires_reauthentication(ago):
         await require_recent_login(UserModel(), logged_in(ago))
     assert exc.value.status_code == 403
     assert exc.value.code == "reauthentication_required"
+
+
+async def test_non_staff_with_permission_needs_no_mfa(session):
+    """Право в API без admin.access — не персонал, тож MFA не вимагається"""
+    user = await make_user(session)
+    user.group = await session.scalar(
+        select(UserGroupModel).where(UserGroupModel.name == "no_admin")
+    )
+    await session.commit()
+
+    assert await require_permission(Permission.USERS_VIEW)(user, session) is user

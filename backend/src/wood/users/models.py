@@ -1,17 +1,15 @@
 import enum
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, String
+from sqlalchemy import ARRAY, Date, DateTime, Enum, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from wood.core.db import Base
 from wood.core.mixins import TimestampMixin
 
-
-class UserGroupEnum(enum.StrEnum):
-    USER = "user"
-    MODERATOR = "moderator"
-    ADMIN = "admin"
+# Групи, на які спирається код. Решта груп живе лише в БД
+DEFAULT_GROUP = "user"  # нові користувачі
+ADMIN_GROUP = "admin"  # власник системи і його адміни
 
 
 class GenderEnum(enum.StrEnum):
@@ -23,15 +21,10 @@ class UserGroupModel(Base):
     __tablename__ = "user_groups"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[UserGroupEnum] = mapped_column(
-        Enum(
-            # беремо значення, а не імена
-            UserGroupEnum,
-            values_callable=lambda obj: [e.value for e in obj],
-            name="user_group_enum",
-        ),
-        nullable=False,
-        unique=True,
+    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    # Порожній список — звичайні користувачі без особливих прав
+    permissions: Mapped[list[str]] = mapped_column(
+        ARRAY(String(100)), default=list, server_default="{}"
     )
 
     users: Mapped[list[UserModel]] = relationship(back_populates="group")

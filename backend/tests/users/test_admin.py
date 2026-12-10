@@ -16,7 +16,7 @@ from wood.auth.models import OAuthAccountModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
 from wood.auth.service import accept_invite, invite_user_by_admin, issue_tokens
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 PLAYER_EMAIL = "player@example.com"
 INVITED = "invited@example.com"
@@ -108,7 +108,7 @@ async def test_change_group(session, admin_client, logged_in):
 
     assert r.status_code == 200
     await session.refresh(player)
-    assert player.group.name == UserGroupEnum.MODERATOR
+    assert player.group.name == "moderator"
 
 
 async def test_reset_mfa_sends_email(session, admin_client, logged_in, email_sender):
@@ -123,7 +123,7 @@ async def test_reset_mfa_sends_email(session, admin_client, logged_in, email_sen
 
 
 async def test_group_admin_cannot_touch_owner(session, admin_client):
-    admin = await make_admin(session, superuser=False, group=UserGroupEnum.ADMIN)
+    admin = await make_admin(session, superuser=False, group="admin")
     await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
     owner = await make_user(session, email="owner@example.com")
     owner.is_superuser = True
@@ -144,7 +144,7 @@ async def test_invite_sends_email(session, admin_client, logged_in, email_sender
     assert r.status_code == 200
     user = await find_user(session, INVITED)
     assert user is not None
-    assert user.group.name == UserGroupEnum.MODERATOR
+    assert user.group.name == "moderator"
     [email] = email_sender.sent
     assert email.to == INVITED
     assert "/accept-invite?token=" in email.body
@@ -198,7 +198,7 @@ async def test_invite_existing_email(session, admin_client, logged_in, email_sen
 
 
 async def test_group_admin_cannot_invite_admin(session, admin_client, email_sender):
-    admin = await make_admin(session, superuser=False, group=UserGroupEnum.ADMIN)
+    admin = await make_admin(session, superuser=False, group="admin")
     await admin_login(admin_client, totp_code(await enable_mfa(session, admin)))
 
     r = await run_batch_action(
@@ -213,9 +213,7 @@ async def test_group_admin_cannot_invite_admin(session, admin_client, email_send
 async def test_resend_invite_sends_new_link(
     session, admin_client, logged_in, email_sender
 ):
-    user, first = await invite_user_by_admin(
-        session, logged_in, INVITED, UserGroupEnum.USER
-    )
+    user, first = await invite_user_by_admin(session, logged_in, INVITED, "user")
 
     r = await run_action(admin_client, user, "resend_invite")
 
@@ -239,9 +237,7 @@ async def test_resend_invite_sends_new_link(
 async def test_resend_invite_rejected(
     session, admin_client, logged_in, email_sender, values
 ):
-    user, _ = await invite_user_by_admin(
-        session, logged_in, INVITED, UserGroupEnum.USER
-    )
+    user, _ = await invite_user_by_admin(session, logged_in, INVITED, "user")
     await session.execute(
         update(UserModel).where(UserModel.id == user.id).values(**values)
     )
@@ -261,3 +257,30 @@ async def test_action_audited_with_logged_in_admin(session, admin_client, logged
     entry = (await session.scalars(select(AuditLogModel))).one()
     assert entry.actor_id == logged_in.id
     assert entry.target_id == str(player.id)
+
+
+async def test_view_only_staff_sees_users_but_cannot_change(session, admin_client):
+    """Група viewer має лише users.view: список бачить, дій і запрошень — ні"""
+    viewer = await make_admin(session, superuser=False, group="viewer")
+    await admin_login(admin_client, totp_code(await enable_mfa(session, viewer)))
+    player = await make_user(session, email=PLAYER_EMAIL)
+
+    assert (await admin_client.get("/admin/users/list")).status_code == 200
+    assert (await run_action(admin_client, player, "deactivate")).status_code == 400
+    r = await run_batch_action(
+        admin_client, "invite", {"email": INVITED, "group": "user"}
+    )
+    assert r.status_code == 400
+
+    await session.refresh(player)
+    assert player.is_active is True
+    assert await find_user(session, INVITED) is None
+
+
+async def test_section_without_permission_closed(session, admin_client):
+    viewer = await make_admin(session, superuser=False, group="viewer")
+    await admin_login(admin_client, totp_code(await enable_mfa(session, viewer)))
+
+    r = await admin_client.get("/admin/audit/list")
+
+    assert r.status_code == 403

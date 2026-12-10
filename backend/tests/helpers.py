@@ -16,10 +16,24 @@ from wood.auth.models import MfaModel, RefreshTokenModel
 from wood.auth.passwords import hash_password
 from wood.auth.tokens import ALGORITHM, TokenType
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserGroupModel, UserModel
+from wood.users.models import DEFAULT_GROUP, UserGroupModel, UserModel
 
 EMAIL = "login@example.com"
 PASSWORD = "quiet maple river"
+
+# Групи тестової БД. admin має всі права, як після міграції
+GROUPS = [
+    {"name": "user", "permissions": []},
+    {"name": "moderator", "permissions": []},
+    {
+        "name": "admin",
+        "permissions": ["admin.access", "users.view", "users.edit", "audit.view"],
+    },
+    # Персонал, який лише дивиться
+    {"name": "viewer", "permissions": ["admin.access", "users.view"]},
+    # Право є, але входу в адмінку немає: як у гравця чи студента з правом в API
+    {"name": "no_admin", "permissions": ["users.view"]},
+]
 
 
 async def make_user(
@@ -32,7 +46,7 @@ async def make_user(
 ) -> UserModel:
     """Створює користувача напряму в БД, без API"""
     group = await session.scalar(
-        select(UserGroupModel).where(UserGroupModel.name == UserGroupEnum.USER)
+        select(UserGroupModel).where(UserGroupModel.name == DEFAULT_GROUP)
     )
     user = UserModel(
         email=email,
@@ -150,7 +164,7 @@ def totp_code(secret: str, steps_ahead: int = 0) -> str:
 
 
 async def make_admin(
-    session, *, superuser: bool = True, group: UserGroupEnum = UserGroupEnum.USER
+    session, *, superuser: bool = True, group: str = DEFAULT_GROUP
 ) -> UserModel:
     user = await make_user(session, hashed_password=hash_password(PASSWORD))
     user.is_superuser = superuser

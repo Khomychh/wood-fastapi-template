@@ -10,13 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from wood.auth.oauth.base import OAuthProvider
 from wood.auth.oauth.google import GoogleProvider
+from wood.auth.permissions import Permission, has_permission
 from wood.auth.schemas import AccessToken, TokenPair
-from wood.auth.service import get_mfa_enabled
+from wood.auth.service import get_mfa_enabled, has_admin_access
 from wood.auth.tokens import InvalidTokenError, TokenClaims, TokenType, decode_token
 from wood.core.config import API_PREFIX, settings
 from wood.core.dependencies import SessionDep
 from wood.core.errors import ApiError
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 logger = logging.getLogger(__name__)
 
@@ -82,25 +83,29 @@ async def require_recent_login(user: CurrentUser, claims: AccessClaims) -> UserM
 RecentlyAuthenticatedUser = Annotated[UserModel, Depends(require_recent_login)]
 
 
-def require_groups(
-    *groups: UserGroupEnum,
+def require_permission(
+    permission: Permission,
 ) -> Callable[[UserModel, AsyncSession], Awaitable[UserModel]]:
+    """Роут лише для тих, у кого є право: Depends(require_permission(Permission.X))"""
+
     async def dependency(user: CurrentUser, session: SessionDep) -> UserModel:
-        if not (user.is_superuser or user.group.name in groups):
+        if not has_permission(user, permission):
             logger.warning(
                 "Permission denied",
-                extra={
-                    "user_id": user.id,
-                    "required_groups": [g.value for g in groups],
-                },
+                extra={"user_id": user.id, "required_permission": permission},
             )
             raise ApiError(
                 status_code=status.HTTP_403_FORBIDDEN,
                 code="permission_denied",
                 detail="Not enough permissions",
             )
-        # Акаунт персоналу — найцінніша ціль, тож самого пароля мало
-        if settings.STAFF_REQUIRE_MFA and not await get_mfa_enabled(session, user.id):
+        # Акаунт персоналу — найцінніша ціль, тож самого пароля мало.
+        # Право в API може мати й не персонал (гравець, студент) — від них MFA не вимагаємо
+        if (
+            settings.STAFF_REQUIRE_MFA
+            and has_admin_access(user)
+            and not await get_mfa_enabled(session, user.id)
+        ):
             raise ApiError(
                 status_code=status.HTTP_403_FORBIDDEN,
                 code="mfa_required",
@@ -109,12 +114,6 @@ def require_groups(
         return user
 
     return dependency
-
-
-ModeratorUser = Annotated[
-    UserModel, Depends(require_groups(UserGroupEnum.MODERATOR, UserGroupEnum.ADMIN))
-]
-AdminUser = Annotated[UserModel, Depends(require_groups(UserGroupEnum.ADMIN))]
 
 
 @lru_cache  # Потрібно, бо PyJWKClient всередині GoogleProvider кешує ключі Google

@@ -7,7 +7,7 @@ from tests.helpers import assert_error, bearer, login, make_admin
 from wood.auth.models import EmailTokenModel
 from wood.auth.service import invite_user_by_admin
 from wood.core.config import settings
-from wood.users.models import UserGroupEnum, UserModel
+from wood.users.models import UserModel
 
 URL = "/auth/accept-invite"
 INVITED = "invited@example.com"
@@ -17,7 +17,7 @@ NEW_PASSWORD = "bright cedar lantern"
 @pytest.fixture
 async def invite_token(session) -> str:
     owner = await make_admin(session)
-    _, token = await invite_user_by_admin(session, owner, INVITED, UserGroupEnum.USER)
+    _, token = await invite_user_by_admin(session, owner, INVITED, "user")
     return token
 
 
