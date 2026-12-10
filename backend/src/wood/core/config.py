@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # Тека для завантажених файлів (аватари тощо). Відносний шлях - від теки запуску
     STORAGE_DIR: Path = Path("storage")
 
+    # Ліміти для завантажених картинок (core/images.py)
+    IMAGE_MAX_BYTES: int = 10 * 1024 * 1024
+    # Захист від "бомб стиснення": маленький файл, що розпаковується в гігабайти
+    IMAGE_MAX_PIXELS: int = 25_000_000
+
     @field_validator("MFA_ENCRYPTION_KEY")
     @classmethod
     def _check_fernet_key(cls, value: SecretStr) -> SecretStr:
